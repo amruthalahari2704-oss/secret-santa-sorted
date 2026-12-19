@@ -1,0 +1,13 @@
+{
+  "pathParameters": {
+    "groupId": "group-123"
+  },
+  "requestContext": {
+    "authorizer": {
+      "claims": {
+        "sub": "user-3"
+      }
+    }
+  },
+  "body": "{\"groupId\": \"group-123\", \"dropoutId\": \"user-2\"}"
+}

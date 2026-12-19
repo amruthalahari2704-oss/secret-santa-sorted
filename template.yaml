@@ -1,0 +1,105 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Secret Santa matching Lambda functions and DynamoDB table
+
+Parameters:
+  TableName:
+    Type: String
+    Default: SecretSantaTable
+    Description: Name of the DynamoDB single table for Secret Santa groups and assignments.
+  DynamoDbEndpoint:
+    Type: String
+    Default: ''
+    Description: Optional DynamoDB Local endpoint URL for sam local invoke (leave empty in AWS).
+
+Globals:
+  Function:
+    Runtime: python3.12
+    CodeUri: lambda/
+    Timeout: 10
+    MemorySize: 256
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref SecretSantaTable
+        DYNAMODB_ENDPOINT: !Ref DynamoDbEndpoint
+
+Resources:
+  SecretSantaTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Ref TableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+
+  RunDrawFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: matching.handler.runDraw
+      Description: Compute and store Secret Santa assignments for a group (organizer only).
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Query
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:DeleteItem
+              Resource: !GetAtt SecretSantaTable.Arn
+
+  HandleDropoutFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: matching.handler.handleDropout
+      Description: Reassign Secret Santa edges after a member drops out (organizer or dropping member).
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Query
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:DeleteItem
+              Resource: !GetAtt SecretSantaTable.Arn
+
+  GetMyAssignmentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: matching.handler.getMyAssignment
+      Description: Return only the authenticated caller's Secret Santa recipient.
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+              Resource: !GetAtt SecretSantaTable.Arn
+
+Outputs:
+  SecretSantaTableName:
+    Description: DynamoDB table name
+    Value: !Ref SecretSantaTable
+  SecretSantaTableArn:
+    Description: DynamoDB table ARN
+    Value: !GetAtt SecretSantaTable.Arn
+  RunDrawFunctionArn:
+    Description: ARN of RunDrawFunction
+    Value: !GetAtt RunDrawFunction.Arn
+  HandleDropoutFunctionArn:
+    Description: ARN of HandleDropoutFunction
+    Value: !GetAtt HandleDropoutFunction.Arn
+  GetMyAssignmentFunctionArn:
+    Description: ARN of GetMyAssignmentFunction
+    Value: !GetAtt GetMyAssignmentFunction.Arn

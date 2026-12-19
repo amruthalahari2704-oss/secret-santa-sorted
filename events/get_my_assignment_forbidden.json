@@ -1,0 +1,12 @@
+{
+  "pathParameters": {
+    "groupId": "group-123"
+  },
+  "requestContext": {
+    "authorizer": {
+      "claims": {
+        "sub": "user-outsider"
+      }
+    }
+  }
+}
