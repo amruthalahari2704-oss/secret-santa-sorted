@@ -1,0 +1,99 @@
+import { a, defineData, type ClientSchema } from '@aws-amplify/backend';
+import { apiFunction } from '../functions/api/resource.ts';
+
+/**
+ * Amplify Gen 2 DynamoDB-backed data models for Secret Santa, Sorted.
+ *
+ * Security:
+ * - Schema-level authorization restricts direct AppSync access to `apiFunction` only.
+ * - All participant, organizer, and assignment access control is enforced inside the
+ *   API Gateway + Cognito-authorized Lambda layer so sensitive data (such as the full
+ *   assignment list or other participants' restrictions) can never be queried directly.
+ */
+const schema = a
+  .schema({
+    Exchange: a
+      .model({
+        exchangeId: a.id().required(),
+        name: a.string().required(),
+        budget: a.float().required(),
+        organizerId: a.string().required(),
+        joinCode: a.string().required(),
+        status: a.string().required(),
+        createdAt: a.string(),
+        updatedAt: a.string(),
+      })
+      .identifier(['exchangeId'])
+      .secondaryIndexes((index) => [
+        index('joinCode').name('exchangesByJoinCode'),
+        index('organizerId').name('exchangesByOrganizerId'),
+      ]),
+
+    Participant: a
+      .model({
+        participantId: a.id().required(),
+        exchangeId: a.id().required(),
+        userId: a.string().required(),
+        name: a.string().required(),
+        email: a.string().required(),
+        status: a.string().required(),
+        joinedAt: a.string(),
+      })
+      .identifier(['participantId'])
+      .secondaryIndexes((index) => [
+        index('exchangeId').name('participantsByExchangeId'),
+        index('userId').name('participantsByUserId'),
+      ]),
+
+    Wishlist: a
+      .model({
+        wishlistId: a.id().required(),
+        participantId: a.id().required(),
+        exchangeId: a.id().required(),
+        gifts: a.json().required(),
+        updatedAt: a.string(),
+      })
+      .identifier(['wishlistId'])
+      .secondaryIndexes((index) => [
+        index('participantId').name('wishlistsByParticipantId'),
+        index('exchangeId').name('wishlistsByExchangeId'),
+      ]),
+
+    Restriction: a
+      .model({
+        restrictionId: a.id().required(),
+        exchangeId: a.id().required(),
+        giverId: a.id().required(),
+        forbiddenRecipientId: a.id().required(),
+        createdAt: a.string(),
+      })
+      .identifier(['restrictionId'])
+      .secondaryIndexes((index) => [
+        index('exchangeId').name('restrictionsByExchangeId'),
+        index('giverId').name('restrictionsByGiverId'),
+      ]),
+
+    Assignment: a
+      .model({
+        assignmentId: a.id().required(),
+        exchangeId: a.id().required(),
+        giverId: a.id().required(),
+        recipientId: a.id().required(),
+        createdAt: a.string(),
+      })
+      .identifier(['assignmentId'])
+      .secondaryIndexes((index) => [
+        index('exchangeId').name('assignmentsByExchangeId'),
+        index('giverId').name('assignmentsByGiverId'),
+      ]),
+  })
+  .authorization((allow) => [allow.resource(apiFunction)]);
+
+export type Schema = ClientSchema<typeof schema>;
+
+export const data = defineData({
+  schema,
+  authorizationModes: {
+    defaultAuthorizationMode: 'userPool',
+  },
+});
