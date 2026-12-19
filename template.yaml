@@ -18,10 +18,6 @@ Globals:
     CodeUri: lambda/
     Timeout: 10
     MemorySize: 256
-    Environment:
-      Variables:
-        TABLE_NAME: !Ref SecretSantaTable
-        DYNAMODB_ENDPOINT: !Ref DynamoDbEndpoint
 
 Resources:
   SecretSantaTable:
@@ -40,11 +36,21 @@ Resources:
         - AttributeName: SK
           KeyType: RANGE
 
+  GenerateAssignmentsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: matching.handler.generateAssignments
+      Description: Pure stateless Secret Santa matcher invoked directly by the API Lambda.
+
   RunDrawFunction:
     Type: AWS::Serverless::Function
     Properties:
       Handler: matching.handler.runDraw
       Description: Compute and store Secret Santa assignments for a group (organizer only).
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref SecretSantaTable
+          DYNAMODB_ENDPOINT: !Ref DynamoDbEndpoint
       Policies:
         - Version: '2012-10-17'
           Statement:
@@ -62,6 +68,10 @@ Resources:
     Properties:
       Handler: matching.handler.handleDropout
       Description: Reassign Secret Santa edges after a member drops out (organizer or dropping member).
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref SecretSantaTable
+          DYNAMODB_ENDPOINT: !Ref DynamoDbEndpoint
       Policies:
         - Version: '2012-10-17'
           Statement:
@@ -79,6 +89,10 @@ Resources:
     Properties:
       Handler: matching.handler.getMyAssignment
       Description: Return only the authenticated caller's Secret Santa recipient.
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref SecretSantaTable
+          DYNAMODB_ENDPOINT: !Ref DynamoDbEndpoint
       Policies:
         - Version: '2012-10-17'
           Statement:
@@ -103,3 +117,9 @@ Outputs:
   GetMyAssignmentFunctionArn:
     Description: ARN of GetMyAssignmentFunction
     Value: !GetAtt GetMyAssignmentFunction.Arn
+  GenerateAssignmentsFunctionName:
+    Description: Name of GenerateAssignmentsFunction for MATCHER_FUNCTION_NAME
+    Value: !Ref GenerateAssignmentsFunction
+  GenerateAssignmentsFunctionArn:
+    Description: ARN of GenerateAssignmentsFunction for lambda:InvokeFunction IAM grants
+    Value: !GetAtt GenerateAssignmentsFunction.Arn

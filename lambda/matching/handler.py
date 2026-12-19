@@ -184,6 +184,245 @@ def _resolve_repo(repo: Any | None) -> Any:
     return repo if repo is not None else MatchingRepository()
 
 
+def _matcher_error(status_code: int, code: str, message: str) -> dict[str, Any]:
+    """Return an API-style wrapped error shape understood by LambdaMatcherClient."""
+    return {
+        "statusCode": status_code,
+        "headers": {"Content-Type": "application/json"},
+        "body": json.dumps({"error": {"code": code, "message": message}}),
+    }
+
+
+MATCHER_ALGORITHM_VERSION = "1.0.0"
+_VALID_MATCHER_MODES = frozenset({"INITIAL_DRAW", "REDRAW_AFTER_DROPOUT"})
+
+
+def _parse_non_empty_string(value: Any) -> str | None:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped:
+            return stripped
+    return None
+
+
+def _parse_matcher_participants(raw_participants: Any) -> list[str] | None:
+    if not isinstance(raw_participants, list):
+        return None
+    participant_ids: list[str] = []
+    seen: set[str] = set()
+    for entry in raw_participants:
+        if not isinstance(entry, Mapping):
+            return None
+        participant_id = _parse_non_empty_string(entry.get("participantId"))
+        if not participant_id or participant_id in seen:
+            return None
+        seen.add(participant_id)
+        participant_ids.append(participant_id)
+    return participant_ids
+
+
+def _parse_matcher_restrictions(
+    raw_restrictions: Any,
+    known_ids: set[str],
+) -> list[tuple[str, str]] | None:
+    if raw_restrictions is None:
+        return []
+    if not isinstance(raw_restrictions, list):
+        return None
+    restricted_pairs: list[tuple[str, str]] = []
+    for entry in raw_restrictions:
+        if not isinstance(entry, Mapping):
+            return None
+        giver_id = _parse_non_empty_string(entry.get("giverId"))
+        forbidden_id = _parse_non_empty_string(entry.get("forbiddenRecipientId"))
+        if not giver_id or not forbidden_id:
+            return None
+        if giver_id not in known_ids or forbidden_id not in known_ids:
+            continue
+        if giver_id == forbidden_id:
+            continue
+        restricted_pairs.append((giver_id, forbidden_id))
+    return restricted_pairs
+
+
+def _parse_existing_assignments(raw_assignments: Any) -> dict[str, str] | None:
+    if not isinstance(raw_assignments, list) or not raw_assignments:
+        return None
+    assignment_map: dict[str, str] = {}
+    recipients_seen: set[str] = set()
+    for entry in raw_assignments:
+        if not isinstance(entry, Mapping):
+            return None
+        giver_id = _parse_non_empty_string(entry.get("giverId"))
+        recipient_id = _parse_non_empty_string(entry.get("recipientId"))
+        if not giver_id or not recipient_id:
+            return None
+        if giver_id in assignment_map or recipient_id in recipients_seen:
+            return None
+        assignment_map[giver_id] = recipient_id
+        recipients_seen.add(recipient_id)
+    return assignment_map
+
+
+def generateAssignments(
+    event: Mapping[str, Any],
+    context: Any = None,
+) -> dict[str, Any]:
+    """Pure, stateless matcher Lambda handler matching MatcherInvokeRequest/Response.
+
+    No database access, no authentication logic, and no logging of names, IDs, or pairings.
+    Returns a direct MatcherInvokeResponse dict on success and a wrapped
+    {statusCode, body: {"error": {"code", "message"}}} payload on all errors.
+    """
+    try:
+        if not isinstance(event, Mapping):
+            return _matcher_error(
+                400,
+                "INVALID_MATCHER_INPUT",
+                "Matcher input must be a JSON object.",
+            )
+
+        exchange_id = _parse_non_empty_string(event.get("exchangeId"))
+        if not exchange_id:
+            return _matcher_error(
+                400,
+                "INVALID_MATCHER_INPUT",
+                "exchangeId must be a non-empty string.",
+            )
+
+        mode = event.get("mode")
+        if mode not in _VALID_MATCHER_MODES:
+            return _matcher_error(
+                400,
+                "INVALID_MATCHER_INPUT",
+                "mode must be INITIAL_DRAW or REDRAW_AFTER_DROPOUT.",
+            )
+
+        participant_ids = _parse_matcher_participants(event.get("participants"))
+        if participant_ids is None:
+            return _matcher_error(
+                400,
+                "INVALID_MATCHER_INPUT",
+                "participants must be a list of objects with unique non-empty participantId strings.",
+            )
+
+        if len(participant_ids) < 2:
+            return _matcher_error(
+                400,
+                "INSUFFICIENT_PARTICIPANTS",
+                "At least 2 participants are required to generate assignments.",
+            )
+
+        participant_id_set = set(participant_ids)
+        restricted_pairs = _parse_matcher_restrictions(
+            event.get("restrictions"),
+            participant_id_set,
+        )
+        if restricted_pairs is None:
+            return _matcher_error(
+                400,
+                "INVALID_MATCHER_INPUT",
+                "restrictions must be a list of objects with non-empty giverId and forbiddenRecipientId strings.",
+            )
+
+        if mode == "INITIAL_DRAW":
+            assignments = compute_assignments(participant_ids, restricted_pairs)
+            return {
+                "exchangeId": exchange_id,
+                "assignments": [
+                    {"giverId": giver_id, "recipientId": recipient_id}
+                    for giver_id, recipient_id in assignments.items()
+                ],
+                "metadata": {
+                    "algorithmVersion": MATCHER_ALGORITHM_VERSION,
+                },
+            }
+
+        dropped_out_id = _parse_non_empty_string(event.get("droppedOutParticipantId"))
+        if not dropped_out_id:
+            return _matcher_error(
+                400,
+                "INVALID_MATCHER_INPUT",
+                "droppedOutParticipantId is required for REDRAW_AFTER_DROPOUT.",
+            )
+
+        existing_map = _parse_existing_assignments(event.get("existingAssignments"))
+        if existing_map is None:
+            return _matcher_error(
+                400,
+                "INVALID_MATCHER_INPUT",
+                "existingAssignments must be a non-empty list of unique giverId/recipientId pairs.",
+            )
+
+        active_ids = [pid for pid in participant_ids if pid != dropped_out_id]
+        if len(active_ids) < 2:
+            return _matcher_error(
+                400,
+                "INSUFFICIENT_PARTICIPANTS",
+                "At least 2 active participants must remain after a dropout.",
+            )
+
+        active_id_set = set(active_ids)
+        if (
+            dropped_out_id not in existing_map
+            or dropped_out_id not in existing_map.values()
+            or set(existing_map.keys()) - {dropped_out_id} != active_id_set
+            or set(existing_map.values()) - {dropped_out_id} != active_id_set
+        ):
+            return _matcher_error(
+                400,
+                "INVALID_MATCHER_INPUT",
+                "existingAssignments do not match the active participants and dropped member.",
+            )
+
+        active_restricted_pairs = [
+            (giver_id, forbidden_id)
+            for giver_id, forbidden_id in restricted_pairs
+            if giver_id in active_id_set and forbidden_id in active_id_set
+        ]
+
+        updated = handle_dropout(existing_map, dropped_out_id, active_restricted_pairs)
+        preserved_count = sum(
+            1 for giver_id, recipient_id in updated.items() if existing_map.get(giver_id) == recipient_id
+        )
+
+        return {
+            "exchangeId": exchange_id,
+            "assignments": [
+                {"giverId": giver_id, "recipientId": recipient_id}
+                for giver_id, recipient_id in updated.items()
+            ],
+            "metadata": {
+                "algorithmVersion": MATCHER_ALGORITHM_VERSION,
+                "preservedCount": preserved_count,
+            },
+        }
+    except NoValidAssignmentError:
+        return _matcher_error(
+            422,
+            "NO_VALID_ASSIGNMENT",
+            "No valid Secret Santa assignment exists for the given constraints.",
+        )
+    except InsufficientMembersError:
+        return _matcher_error(
+            400,
+            "INSUFFICIENT_PARTICIPANTS",
+            "At least 2 active participants must remain after a dropout.",
+        )
+    except ValueError:
+        return _matcher_error(
+            400,
+            "INVALID_MATCHER_INPUT",
+            "Invalid input for Secret Santa matching.",
+        )
+    except Exception:
+        return _matcher_error(
+            500,
+            "MATCHER_INTERNAL_ERROR",
+            "An unexpected error occurred while computing assignments.",
+        )
+
+
 def runDraw(
     event: Mapping[str, Any],
     context: Any = None,

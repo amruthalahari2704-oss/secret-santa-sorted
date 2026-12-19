@@ -1,0 +1,1 @@
+{"exchangeId":"ex-1","mode":"INITIAL_DRAW","participants":[{"participantId":"p1","name":"A"},{"participantId":"p2","name":"B"},{"participantId":"p3","name":"C"},{"participantId":"p4","name":"D"}],"restrictions":[{"giverId":"p1","forbiddenRecipientId":"p2"}]}

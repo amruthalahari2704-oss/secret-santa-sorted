@@ -8,7 +8,13 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from matching.handler import MatchingRepository, getMyAssignment, handleDropout, runDraw
+from matching.handler import (
+    MatchingRepository,
+    generateAssignments,
+    getMyAssignment,
+    handleDropout,
+    runDraw,
+)
 
 EVENTS_DIR = Path(__file__).resolve().parents[3] / "events"
 
@@ -480,3 +486,256 @@ class TestSampleEvents:
         get_body = json.loads(resp_get["body"])
         assert get_body["giverId"] == "user-1"
         assert get_body["recipientId"] == repo.get_assignment_for_member("group-123", "user-1")
+
+
+class TestGenerateAssignmentsContract:
+    """Tests for the pure Lambda matching contract used by LambdaMatcherClient."""
+
+    @staticmethod
+    def _parse_like_matcher_client(payload: dict) -> dict:
+        """Mirror backend/amplify/functions/shared/matcherClient.ts response parsing."""
+        if "statusCode" in payload and "body" in payload:
+            body = json.loads(payload["body"])
+            if payload["statusCode"] >= 400:
+                err = body.get("error") or {}
+                raise RuntimeError(
+                    f"{payload['statusCode']}:{err.get('code', 'MATCHER_ERROR')}:{err.get('message', '')}"
+                )
+            return body
+        return payload
+
+    def test_initial_draw_matches_types_ts_contract(self, capsys, caplog) -> None:
+        request = {
+            "exchangeId": "ex-11111111-2222-3333-4444-555555555555",
+            "mode": "INITIAL_DRAW",
+            "participants": [
+                {"participantId": "p-alice", "name": "Alice SecretName"},
+                {"participantId": "p-bob", "name": "Bob SecretName"},
+                {"participantId": "p-carol", "name": "Carol SecretName"},
+                {"participantId": "p-dave", "name": "Dave SecretName"},
+            ],
+            "restrictions": [
+                {"giverId": "p-alice", "forbiddenRecipientId": "p-bob"},
+            ],
+        }
+
+        raw_response = generateAssignments(request, None)
+        # Direct MatcherInvokeResponse (not wrapped in statusCode/body)
+        assert "statusCode" not in raw_response
+        parsed = self._parse_like_matcher_client(raw_response)
+
+        assert parsed["exchangeId"] == request["exchangeId"]
+        assert parsed["metadata"]["algorithmVersion"] == "1.0.0"
+
+        pairs = parsed["assignments"]
+        expected_ids = {"p-alice", "p-bob", "p-carol", "p-dave"}
+        assert len(pairs) == 4
+        assert {p["giverId"] for p in pairs} == expected_ids
+        assert {p["recipientId"] for p in pairs} == expected_ids
+
+        assignment_map = {p["giverId"]: p["recipientId"] for p in pairs}
+        for giver, recipient in assignment_map.items():
+            assert giver != recipient
+            assert assignment_map[recipient] != giver  # no 2-cycles for n > 2
+        assert assignment_map["p-alice"] != "p-bob"
+        assert assignment_map["p-bob"] != "p-alice"
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == ""
+        assert caplog.text == ""
+
+    def test_redraw_after_dropout_excludes_member_and_reports_preserved_count(
+        self, capsys, caplog
+    ) -> None:
+        request = {
+            "exchangeId": "ex-dropout-1",
+            "mode": "REDRAW_AFTER_DROPOUT",
+            # Matches Member 2 service.ts: participants excludes the dropped member
+            "participants": [
+                {"participantId": "p-1", "name": "One"},
+                {"participantId": "p-3", "name": "Three"},
+                {"participantId": "p-4", "name": "Four"},
+                {"participantId": "p-5", "name": "Five"},
+            ],
+            "restrictions": [
+                {"giverId": "p-1", "forbiddenRecipientId": "p-3"},
+            ],
+            "droppedOutParticipantId": "p-2",
+            "existingAssignments": [
+                {"giverId": "p-1", "recipientId": "p-2"},
+                {"giverId": "p-2", "recipientId": "p-4"},
+                {"giverId": "p-4", "recipientId": "p-3"},
+                {"giverId": "p-3", "recipientId": "p-5"},
+                {"giverId": "p-5", "recipientId": "p-1"},
+            ],
+        }
+
+        raw_response = generateAssignments(request, None)
+        assert "statusCode" not in raw_response
+        parsed = self._parse_like_matcher_client(raw_response)
+
+        assert parsed["exchangeId"] == "ex-dropout-1"
+        pairs = parsed["assignments"]
+        remaining_ids = {"p-1", "p-3", "p-4", "p-5"}
+        assert len(pairs) == 4
+        assert {p["giverId"] for p in pairs} == remaining_ids
+        assert {p["recipientId"] for p in pairs} == remaining_ids
+        assert "p-2" not in {p["giverId"] for p in pairs}
+        assert "p-2" not in {p["recipientId"] for p in pairs}
+
+        # Only p-1 -> p-2 changed to p-1 -> p-4; the other 3 edges stayed the same
+        assignment_map = {p["giverId"]: p["recipientId"] for p in pairs}
+        assert assignment_map == {
+            "p-1": "p-4",
+            "p-4": "p-3",
+            "p-3": "p-5",
+            "p-5": "p-1",
+        }
+        assert parsed["metadata"]["algorithmVersion"] == "1.0.0"
+        assert parsed["metadata"]["preservedCount"] == 3
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == ""
+        assert caplog.text == ""
+
+    def test_redraw_excludes_dropped_member_even_if_present_in_participants(self) -> None:
+        request = {
+            "exchangeId": "ex-dropout-2",
+            "mode": "REDRAW_AFTER_DROPOUT",
+            "participants": [
+                {"participantId": "p-1", "name": "One"},
+                {"participantId": "p-2", "name": "Two"},
+                {"participantId": "p-3", "name": "Three"},
+                {"participantId": "p-4", "name": "Four"},
+            ],
+            "restrictions": [
+                {"giverId": "p-1", "forbiddenRecipientId": "p-2"},
+            ],
+            "droppedOutParticipantId": "p-2",
+            "existingAssignments": [
+                {"giverId": "p-1", "recipientId": "p-3"},
+                {"giverId": "p-3", "recipientId": "p-2"},
+                {"giverId": "p-2", "recipientId": "p-4"},
+                {"giverId": "p-4", "recipientId": "p-1"},
+            ],
+        }
+
+        parsed = self._parse_like_matcher_client(generateAssignments(request, None))
+        givers = {p["giverId"] for p in parsed["assignments"]}
+        recipients = {p["recipientId"] for p in parsed["assignments"]}
+        assert givers == {"p-1", "p-3", "p-4"}
+        assert recipients == {"p-1", "p-3", "p-4"}
+        assert parsed["metadata"]["preservedCount"] == 2
+
+    def test_unknown_restriction_ids_are_ignored(self) -> None:
+        request = {
+            "exchangeId": "ex-unknown-res",
+            "mode": "INITIAL_DRAW",
+            "participants": [
+                {"participantId": "p-1", "name": "One"},
+                {"participantId": "p-2", "name": "Two"},
+                {"participantId": "p-3", "name": "Three"},
+            ],
+            "restrictions": [
+                {"giverId": "p-1", "forbiddenRecipientId": "p-ghost"},
+                {"giverId": "p-missing", "forbiddenRecipientId": "p-2"},
+            ],
+        }
+
+        parsed = self._parse_like_matcher_client(generateAssignments(request, None))
+        assert len(parsed["assignments"]) == 3
+
+    def test_validation_errors_return_wrapped_400_without_raising(self) -> None:
+        base_participants = [
+            {"participantId": "p-1", "name": "One"},
+            {"participantId": "p-2", "name": "Two"},
+        ]
+        invalid_cases = [
+            "not-a-dict",
+            {"mode": "INITIAL_DRAW", "participants": base_participants, "restrictions": []},
+            {"exchangeId": "ex-1", "mode": "BAD_MODE", "participants": base_participants, "restrictions": []},
+            {"exchangeId": "ex-1", "mode": "INITIAL_DRAW", "participants": [{"participantId": "p-1", "name": "One"}], "restrictions": []},
+            {"exchangeId": "ex-1", "mode": "INITIAL_DRAW", "participants": [{"participantId": "", "name": "Empty"}, {"participantId": "p-2", "name": "Two"}], "restrictions": []},
+            {"exchangeId": "ex-1", "mode": "INITIAL_DRAW", "participants": [{"participantId": "p-1", "name": "Dup"}, {"participantId": "p-1", "name": "Dup"}], "restrictions": []},
+            {"exchangeId": "ex-1", "mode": "REDRAW_AFTER_DROPOUT", "participants": base_participants, "restrictions": []},
+            {
+                "exchangeId": "ex-1",
+                "mode": "REDRAW_AFTER_DROPOUT",
+                "participants": base_participants,
+                "restrictions": [],
+                "droppedOutParticipantId": "p-3",
+            },
+            {
+                "exchangeId": "ex-1",
+                "mode": "REDRAW_AFTER_DROPOUT",
+                "participants": base_participants,
+                "restrictions": [],
+                "droppedOutParticipantId": "p-3",
+                "existingAssignments": [
+                    {"giverId": "p-1", "recipientId": "p-2"},
+                    {"giverId": "p-2", "recipientId": "p-1"},
+                ],
+            },
+        ]
+
+        for case in invalid_cases:
+            resp = generateAssignments(case, None)  # type: ignore[arg-type]
+            assert resp["statusCode"] == 400
+            body = json.loads(resp["body"])
+            assert "code" in body["error"]
+            assert "message" in body["error"]
+
+    def test_infeasible_constraints_return_wrapped_422_without_leaking_ids(self) -> None:
+        request = {
+            "exchangeId": "ex-infeasible",
+            "mode": "INITIAL_DRAW",
+            "participants": [
+                {"participantId": "p-secret-alice", "name": "Alice"},
+                {"participantId": "p-secret-bob", "name": "Bob"},
+                {"participantId": "p-secret-carol", "name": "Carol"},
+            ],
+            "restrictions": [
+                {"giverId": "p-secret-alice", "forbiddenRecipientId": "p-secret-bob"},
+            ],
+        }
+
+        resp = generateAssignments(request, None)
+        assert resp["statusCode"] == 422
+        body = json.loads(resp["body"])
+        assert body["error"]["code"] == "NO_VALID_ASSIGNMENT"
+        assert "p-secret-alice" not in resp["body"]
+        assert "p-secret-bob" not in resp["body"]
+        assert "Alice" not in resp["body"]
+        assert "Bob" not in resp["body"]
+
+    def test_unexpected_exception_returns_wrapped_500_without_raising_or_leaking(
+        self, monkeypatch, capsys, caplog
+    ) -> None:
+        def boom(*args, **kwargs):
+            raise RuntimeError("sensitive p-secret-alice internal failure")
+
+        monkeypatch.setattr("matching.handler.compute_assignments", boom)
+        request = {
+            "exchangeId": "ex-boom",
+            "mode": "INITIAL_DRAW",
+            "participants": [
+                {"participantId": "p-secret-alice", "name": "Alice"},
+                {"participantId": "p-secret-bob", "name": "Bob"},
+            ],
+            "restrictions": [],
+        }
+
+        resp = generateAssignments(request, None)
+        assert resp["statusCode"] == 500
+        body = json.loads(resp["body"])
+        assert body["error"]["code"] == "MATCHER_INTERNAL_ERROR"
+        assert "p-secret-alice" not in resp["body"]
+        assert "Alice" not in resp["body"]
+        assert "sensitive" not in resp["body"]
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == ""
+        assert caplog.text == ""
