@@ -77,14 +77,14 @@ export function createApiHandler(serviceFactory: () => SecretSantaService = getD
         return jsonResponse(200, result, requestOrigin);
       }
 
-      if (method === 'GET' && (path === '/exchanges/{exchangeId}' || path.startsWith('/exchanges/'))) {
+      if (method === 'GET' && (path === '/exchanges/{exchangeId}' || /^\/exchanges\/[^/]+$/.test(path))) {
         const exchangeId =
           event.pathParameters?.exchangeId ?? path.replace(/^\/exchanges\//, '').split('/')[0];
         const result = await service.getExchangeDetails(user, exchangeId);
         return jsonResponse(200, result, requestOrigin);
       }
 
-      if (method === 'PATCH' && (path === '/exchanges/{exchangeId}' || path.startsWith('/exchanges/'))) {
+      if (method === 'PATCH' && (path === '/exchanges/{exchangeId}' || /^\/exchanges\/[^/]+$/.test(path))) {
         const exchangeId =
           event.pathParameters?.exchangeId ?? path.replace(/^\/exchanges\//, '').split('/')[0];
         const body = parseJsonBody<UpdateExchangeInput>(event.body);
@@ -112,7 +112,7 @@ export function createApiHandler(serviceFactory: () => SecretSantaService = getD
 
       if (
         method === 'DELETE' &&
-        (path === '/restrictions/{restrictionId}' || path.startsWith('/restrictions/'))
+        (path === '/restrictions/{restrictionId}' || /^\/restrictions\/[^/]+$/.test(path))
       ) {
         const restrictionId =
           event.pathParameters?.restrictionId ?? path.replace(/^\/restrictions\//, '').split('/')[0];

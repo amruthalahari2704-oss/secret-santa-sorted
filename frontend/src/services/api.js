@@ -27,15 +27,23 @@ import {
   getWishlistLocal,
   saveWishlistLocal,
 } from './wishlistService';
-import { getAuthToken, getStoredSession } from './authService';
+import { AUTH_CONFIG, getAuthToken, getStoredSession } from './authService';
 
 export const API_CONFIG = {
   baseUrl: (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, ''),
-  useMock: import.meta.env.VITE_USE_MOCK_API !== 'false',
+  useMock: AUTH_CONFIG.isMockMode,
 };
 
 function isAwsActive() {
-  return !API_CONFIG.useMock && Boolean(API_CONFIG.baseUrl);
+  if (API_CONFIG.useMock) {
+    return false;
+  }
+  if (!API_CONFIG.baseUrl) {
+    throw new Error(
+      'AWS API endpoint is not configured. Set VITE_API_BASE_URL in frontend/.env before running in AWS/production mode.'
+    );
+  }
+  return true;
 }
 
 function simulateLatency(ms = 220) {

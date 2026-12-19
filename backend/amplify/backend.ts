@@ -4,6 +4,7 @@ import {
   AuthorizationType,
   CognitoUserPoolsAuthorizer,
   LambdaIntegration,
+  ResponseType,
   RestApi,
 } from 'aws-cdk-lib/aws-apigateway';
 import type { ITable } from 'aws-cdk-lib/aws-dynamodb';
@@ -212,6 +213,26 @@ const restApi = new RestApi(apiStack, 'SecretSantaRestApi', {
     ],
   },
 });
+
+// Ensure browser clients receive CORS headers on API Gateway-generated 4XX/5XX errors
+// (such as Cognito authorizer 401/403 rejections) when a single exact origin is configured.
+// Never falls back to wildcard `*`.
+if (allowedOrigins.length === 1) {
+  const exactOriginHeader = `'${allowedOrigins[0]}'`;
+  const gatewayCorsHeaders = {
+    'Access-Control-Allow-Origin': exactOriginHeader,
+    'Access-Control-Allow-Headers': "'Content-Type,Authorization,X-Amz-Date,X-Api-Key,X-Amz-Security-Token'",
+    'Access-Control-Allow-Methods': "'GET,POST,PATCH,DELETE,OPTIONS'",
+  };
+  restApi.addGatewayResponse('Default4xxCorsResponse', {
+    type: ResponseType.DEFAULT_4XX,
+    responseHeaders: gatewayCorsHeaders,
+  });
+  restApi.addGatewayResponse('Default5xxCorsResponse', {
+    type: ResponseType.DEFAULT_5XX,
+    responseHeaders: gatewayCorsHeaders,
+  });
+}
 
 const cognitoAuthorizer = new CognitoUserPoolsAuthorizer(
   apiStack,

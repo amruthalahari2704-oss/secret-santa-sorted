@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
@@ -38,7 +38,17 @@ export default function CreateExchange() {
   const [createdExchange, setCreatedExchange] = useState(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  const { setSessionFromExchange } = useAuth();
+  const { isAwsMode, isCognitoSignedIn, session, setSessionFromExchange } = useAuth();
+
+  useEffect(() => {
+    if (isAwsMode && isCognitoSignedIn && session) {
+      setForm((prev) => ({
+        ...prev,
+        organizerName: prev.organizerName || session.name || '',
+        organizerEmail: session.email || prev.organizerEmail,
+      }));
+    }
+  }, [isAwsMode, isCognitoSignedIn, session]);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -322,7 +332,11 @@ export default function CreateExchange() {
                     placeholder="you@example.com"
                     value={form.organizerEmail}
                     onChange={handleChange}
+                    readOnly={isAwsMode && isCognitoSignedIn && Boolean(session?.email)}
                   />
+                  {isAwsMode && isCognitoSignedIn && session?.email && (
+                    <span className="form-hint">Verified from your Amazon Cognito session.</span>
+                  )}
                   {errors.organizerEmail && (
                     <span className="field-error">{errors.organizerEmail}</span>
                   )}

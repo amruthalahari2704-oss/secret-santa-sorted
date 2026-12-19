@@ -2,6 +2,8 @@
 node_modules/
 dist/
 .amplify/
+.npm/
+backend/.npm/
 amplify_outputs.json
 
 # Python / SAM

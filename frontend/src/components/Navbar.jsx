@@ -6,7 +6,8 @@ import { useAuth } from '../context/AuthContext';
 export default function Navbar() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
-  const { isAuthenticated, isOrganizer, session, logout } = useAuth();
+  const { isAuthenticated, isCognitoSignedIn, isOrganizer, session, logout } = useAuth();
+  const isSignedIn = isAuthenticated || isCognitoSignedIn;
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -35,8 +36,8 @@ export default function Navbar() {
     if (el) el.scrollIntoView({ behavior: 'smooth' });
   };
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     setMobileOpen(false);
     navigate('/');
   };
@@ -112,7 +113,7 @@ export default function Navbar() {
         </nav>
 
         <div className="nav-actions">
-          {!isAuthenticated ? (
+          {!isSignedIn ? (
             <>
               <Link to="/login" className="btn btn-nav-login btn-sm">
                 Login
@@ -124,10 +125,17 @@ export default function Navbar() {
             </>
           ) : (
             <>
-              <span className="nav-user-pill" title={`${session.name} (${session.exchangeCode})`}>
+              <span
+                className="nav-user-pill"
+                title={
+                  session?.exchangeCode
+                    ? `${session.name} (${session.exchangeCode})`
+                    : session?.email || session?.name || 'Signed in'
+                }
+              >
                 <User size={14} />
-                <span>{session.name.split(' ')[0]}</span>
-                <span className="nav-code-tag">{session.exchangeCode}</span>
+                <span>{(session?.name || session?.email || 'User').split(' ')[0]}</span>
+                {session?.exchangeCode && <span className="nav-code-tag">{session.exchangeCode}</span>}
               </span>
               <button type="button" className="btn btn-nav-login btn-sm" onClick={handleLogout}>
                 <LogOut size={14} />
@@ -167,7 +175,7 @@ export default function Navbar() {
           Features
         </button>
 
-        {!isAuthenticated ? (
+        {!isSignedIn ? (
           <div className="mobile-drawer-actions">
             <Link to="/join" className="btn btn-outline-light" onClick={closeMobile}>
               Join an Exchange
@@ -182,23 +190,36 @@ export default function Navbar() {
           </div>
         ) : (
           <>
-            <NavLink to="/dashboard" className="mobile-nav-item" onClick={closeMobile}>
-              Dashboard ({session.exchangeCode})
-            </NavLink>
-            <NavLink to="/wishlist" className="mobile-nav-item" onClick={closeMobile}>
-              My Wishlist
-            </NavLink>
-            <NavLink to="/reveal" className="mobile-nav-item" onClick={closeMobile}>
-              Secret Santa Reveal
-            </NavLink>
-            {isOrganizer && (
-              <NavLink to="/organizer" className="mobile-nav-item" onClick={closeMobile}>
-                Organizer Management
-              </NavLink>
+            {isAuthenticated ? (
+              <>
+                <NavLink to="/dashboard" className="mobile-nav-item" onClick={closeMobile}>
+                  Dashboard ({session.exchangeCode})
+                </NavLink>
+                <NavLink to="/wishlist" className="mobile-nav-item" onClick={closeMobile}>
+                  My Wishlist
+                </NavLink>
+                <NavLink to="/reveal" className="mobile-nav-item" onClick={closeMobile}>
+                  Secret Santa Reveal
+                </NavLink>
+                {isOrganizer && (
+                  <NavLink to="/organizer" className="mobile-nav-item" onClick={closeMobile}>
+                    Organizer Management
+                  </NavLink>
+                )}
+              </>
+            ) : (
+              <>
+                <NavLink to="/create" className="mobile-nav-item" onClick={closeMobile}>
+                  Create Exchange
+                </NavLink>
+                <NavLink to="/join" className="mobile-nav-item" onClick={closeMobile}>
+                  Join Exchange
+                </NavLink>
+              </>
             )}
             <button type="button" className="btn btn-outline-light" onClick={handleLogout}>
               <LogOut size={15} />
-              Logout ({session.name})
+              Logout ({session?.name || session?.email || 'Account'})
             </button>
           </>
         )}

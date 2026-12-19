@@ -33,8 +33,22 @@ export default function App() {
           <main className="main-content">
             <Routes>
               <Route path="/" element={<Home />} />
-              <Route path="/create" element={<CreateExchange />} />
-              <Route path="/join" element={<JoinExchange />} />
+              <Route
+                path="/create"
+                element={
+                  <ProtectedRoute requireCognitoOnly>
+                    <CreateExchange />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/join"
+                element={
+                  <ProtectedRoute requireCognitoOnly>
+                    <JoinExchange />
+                  </ProtectedRoute>
+                }
+              />
               <Route path="/login" element={<Login />} />
 
               <Route

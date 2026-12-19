@@ -6,14 +6,23 @@ import {
   Crown,
   KeyRound,
   LogIn,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   UserCheck,
   UserPlus,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { formatCognitoError } from '../services/authService';
 import { DiamondDivider, SnowCapDecor } from '../components/FestiveIllustrations';
 import { isValidEmail } from '../utils/validation';
+
+function resolveSafeRedirect(from) {
+  if (typeof from === 'string' && from.startsWith('/') && !from.startsWith('//')) {
+    return from;
+  }
+  return '/dashboard';
+}
 
 export default function Login() {
   const {
@@ -24,26 +33,33 @@ export default function Login() {
     cognitoLogin,
     cognitoRegister,
     cognitoConfirm,
+    cognitoResendCode,
+    cognitoForgotPassword,
+    cognitoResetPassword,
   } = useAuth();
 
   // Local Mock Mode state
   const [form, setForm] = useState({ email: '', code: '' });
 
   // Amazon Cognito mode state
-  const [authTab, setAuthTab] = useState('signin'); // 'signin' | 'register' | 'confirm'
+  const [authTab, setAuthTab] = useState('signin'); // 'signin' | 'register' | 'confirm' | 'forgot' | 'reset'
   const [cognitoForm, setCognitoForm] = useState({
     name: '',
     email: '',
     password: '',
+    confirmPassword: '',
     verificationCode: '',
+    newPassword: '',
+    confirmNewPassword: '',
   });
   const [busy, setBusy] = useState(false);
+  const [resending, setResending] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
   const navigate = useNavigate();
   const location = useLocation();
-  const redirectTo = location.state?.from || '/dashboard';
+  const redirectTo = resolveSafeRedirect(location.state?.from);
 
   const handleMockSubmit = (e) => {
     e.preventDefault();
@@ -99,12 +115,22 @@ export default function Login() {
         password: cognitoForm.password,
       });
       if (result.isSignedIn) {
-        navigate('/create', { replace: true });
+        const target = redirectTo === '/login' ? '/create' : redirectTo;
+        navigate(target, { replace: true });
+      } else if (result.nextStep?.signInStep === 'CONFIRM_SIGN_UP') {
+        setAuthTab('confirm');
+        setNotice('Please verify your email address with the OTP code sent to your inbox before signing in.');
+      } else if (result.nextStep?.signInStep === 'RESET_PASSWORD') {
+        setAuthTab('forgot');
+        setNotice('A password reset is required. Request a reset code below to set a new password.');
       } else {
         setNotice(`Additional verification required: ${result.nextStep?.signInStep || 'check email'}.`);
       }
     } catch (err) {
-      setError(err.message || 'Cognito sign-in failed.');
+      if (err?.name === 'UserNotConfirmedException') {
+        setAuthTab('confirm');
+      }
+      setError(formatCognitoError(err, 'Cognito sign-in failed.'));
     } finally {
       setBusy(false);
     }
@@ -127,6 +153,10 @@ export default function Login() {
       setError('Password must be at least 8 characters long.');
       return;
     }
+    if (cognitoForm.password !== cognitoForm.confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
 
     setBusy(true);
     try {
@@ -143,7 +173,7 @@ export default function Login() {
         setNotice('Verification code sent to your email. Enter it below to confirm your account.');
       }
     } catch (err) {
-      setError(err.message || 'Cognito registration failed.');
+      setError(formatCognitoError(err, 'Cognito registration failed.'));
     } finally {
       setBusy(false);
     }
@@ -169,10 +199,98 @@ export default function Login() {
         email: cognitoForm.email,
         code: cognitoForm.verificationCode,
       });
+      setCognitoForm((prev) => ({ ...prev, verificationCode: '' }));
       setAuthTab('signin');
       setNotice('Email verified! Sign in with your password to continue.');
     } catch (err) {
-      setError(err.message || 'Verification failed.');
+      setError(formatCognitoError(err, 'Verification failed.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendCode = async () => {
+    setError('');
+    setNotice('');
+
+    if (!isValidEmail(cognitoForm.email)) {
+      setError('Enter your registered email address first to resend the verification code.');
+      return;
+    }
+
+    setResending(true);
+    try {
+      const result = await cognitoResendCode(cognitoForm.email);
+      setNotice(`A new verification code was sent to ${result.destination}.`);
+    } catch (err) {
+      setError(formatCognitoError(err, 'Could not resend verification code.'));
+    } finally {
+      setResending(false);
+    }
+  };
+
+  const handleForgotPassword = async (e) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+
+    if (!isValidEmail(cognitoForm.email)) {
+      setError('Please enter your account email address.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      await cognitoForgotPassword(cognitoForm.email);
+      setAuthTab('reset');
+      setNotice('If an account exists for that email, a password reset code has been sent. Enter the code and your new password below.');
+    } catch (err) {
+      setError(formatCognitoError(err, 'Could not start password reset.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetPassword = async (e) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+
+    if (!isValidEmail(cognitoForm.email)) {
+      setError('Please enter your account email address.');
+      return;
+    }
+    if (!cognitoForm.verificationCode.trim()) {
+      setError('Please enter the reset code sent to your email.');
+      return;
+    }
+    if (cognitoForm.newPassword.length < 8) {
+      setError('New password must be at least 8 characters long.');
+      return;
+    }
+    if (cognitoForm.newPassword !== cognitoForm.confirmNewPassword) {
+      setError('New passwords do not match.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      await cognitoResetPassword({
+        email: cognitoForm.email,
+        code: cognitoForm.verificationCode,
+        newPassword: cognitoForm.newPassword,
+      });
+      setCognitoForm((prev) => ({
+        ...prev,
+        verificationCode: '',
+        password: '',
+        newPassword: '',
+        confirmNewPassword: '',
+      }));
+      setAuthTab('signin');
+      setNotice('Password reset successfully! Sign in with your new password.');
+    } catch (err) {
+      setError(formatCognitoError(err, 'Could not reset password.'));
     } finally {
       setBusy(false);
     }
@@ -303,6 +421,17 @@ export default function Login() {
                     <KeyRound size={14} />
                     Verify Email
                   </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${authTab === 'forgot' || authTab === 'reset' ? 'btn-primary' : 'btn-outline'}`}
+                    onClick={() => {
+                      setAuthTab('forgot');
+                      setError('');
+                    }}
+                  >
+                    <RefreshCw size={14} />
+                    Reset Password
+                  </button>
                 </div>
 
                 {authTab === 'signin' && (
@@ -314,6 +443,7 @@ export default function Login() {
                       <input
                         id="cognito-email"
                         type="email"
+                        autoComplete="email"
                         className="input"
                         placeholder="you@example.com"
                         value={cognitoForm.email}
@@ -324,11 +454,32 @@ export default function Login() {
                     </div>
                     <div className="form-group">
                       <label htmlFor="cognito-password" className="form-label">
-                        Password
+                        <span>Password</span>
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          style={{
+                            border: 'none',
+                            background: 'none',
+                            padding: 0,
+                            fontSize: '0.82rem',
+                            color: 'var(--christmas-red)',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                          onClick={() => {
+                            setAuthTab('forgot');
+                            setError('');
+                            setNotice('');
+                          }}
+                        >
+                          Forgot password?
+                        </button>
                       </label>
                       <input
                         id="cognito-password"
                         type="password"
+                        autoComplete="current-password"
                         className="input"
                         placeholder="Enter your password"
                         value={cognitoForm.password}
@@ -357,6 +508,7 @@ export default function Login() {
                       <input
                         id="reg-name"
                         type="text"
+                        autoComplete="name"
                         className="input"
                         placeholder="Your name"
                         value={cognitoForm.name}
@@ -372,6 +524,7 @@ export default function Login() {
                       <input
                         id="reg-email"
                         type="email"
+                        autoComplete="email"
                         className="input"
                         placeholder="you@example.com"
                         value={cognitoForm.email}
@@ -387,11 +540,28 @@ export default function Login() {
                       <input
                         id="reg-password"
                         type="password"
+                        autoComplete="new-password"
                         className="input"
                         placeholder="Min 8 chars (upper, lower, number, symbol)"
                         value={cognitoForm.password}
                         onChange={(e) =>
                           setCognitoForm((prev) => ({ ...prev, password: e.target.value }))
+                        }
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label htmlFor="reg-confirm-password" className="form-label">
+                        Confirm Password
+                      </label>
+                      <input
+                        id="reg-confirm-password"
+                        type="password"
+                        autoComplete="new-password"
+                        className="input"
+                        placeholder="Re-enter your password"
+                        value={cognitoForm.confirmPassword}
+                        onChange={(e) =>
+                          setCognitoForm((prev) => ({ ...prev, confirmPassword: e.target.value }))
                         }
                       />
                     </div>
@@ -415,6 +585,7 @@ export default function Login() {
                       <input
                         id="confirm-email"
                         type="email"
+                        autoComplete="email"
                         className="input"
                         placeholder="you@example.com"
                         value={cognitoForm.email}
@@ -430,6 +601,8 @@ export default function Login() {
                       <input
                         id="confirm-code"
                         type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
                         className="input"
                         placeholder="6-digit code from email"
                         value={cognitoForm.verificationCode}
@@ -448,6 +621,138 @@ export default function Login() {
                     >
                       {busy ? <span className="spinner" /> : <KeyRound size={17} />}
                       {busy ? 'Verifying...' : 'Confirm Email'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      disabled={resending || busy || !isCognitoConfigured}
+                      onClick={handleResendCode}
+                    >
+                      {resending ? <span className="spinner" /> : <RefreshCw size={14} />}
+                      {resending ? 'Sending new code...' : 'Resend Verification Code'}
+                    </button>
+                  </form>
+                )}
+
+                {authTab === 'forgot' && (
+                  <form onSubmit={handleForgotPassword} className="form-grid" noValidate>
+                    <div className="form-group">
+                      <label htmlFor="forgot-email" className="form-label">
+                        Account Email Address
+                      </label>
+                      <input
+                        id="forgot-email"
+                        type="email"
+                        autoComplete="email"
+                        className="input"
+                        placeholder="you@example.com"
+                        value={cognitoForm.email}
+                        onChange={(e) =>
+                          setCognitoForm((prev) => ({ ...prev, email: e.target.value }))
+                        }
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      className="btn btn-primary btn-lg"
+                      disabled={busy || !isCognitoConfigured}
+                    >
+                      {busy ? <span className="spinner" /> : <RefreshCw size={17} />}
+                      {busy ? 'Sending reset code...' : 'Send Password Reset Code'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={() => {
+                        setAuthTab('reset');
+                        setError('');
+                      }}
+                    >
+                      Already have a reset code?
+                    </button>
+                  </form>
+                )}
+
+                {authTab === 'reset' && (
+                  <form onSubmit={handleResetPassword} className="form-grid" noValidate>
+                    <div className="form-group">
+                      <label htmlFor="reset-email" className="form-label">
+                        Email Address
+                      </label>
+                      <input
+                        id="reset-email"
+                        type="email"
+                        autoComplete="email"
+                        className="input"
+                        placeholder="you@example.com"
+                        value={cognitoForm.email}
+                        onChange={(e) =>
+                          setCognitoForm((prev) => ({ ...prev, email: e.target.value }))
+                        }
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label htmlFor="reset-code" className="form-label">
+                        Reset OTP Code
+                      </label>
+                      <input
+                        id="reset-code"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        className="input"
+                        placeholder="6-digit code from email"
+                        value={cognitoForm.verificationCode}
+                        onChange={(e) =>
+                          setCognitoForm((prev) => ({
+                            ...prev,
+                            verificationCode: e.target.value,
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label htmlFor="reset-new-password" className="form-label">
+                        New Password
+                      </label>
+                      <input
+                        id="reset-new-password"
+                        type="password"
+                        autoComplete="new-password"
+                        className="input"
+                        placeholder="Min 8 chars (upper, lower, number, symbol)"
+                        value={cognitoForm.newPassword}
+                        onChange={(e) =>
+                          setCognitoForm((prev) => ({ ...prev, newPassword: e.target.value }))
+                        }
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label htmlFor="reset-confirm-password" className="form-label">
+                        Confirm New Password
+                      </label>
+                      <input
+                        id="reset-confirm-password"
+                        type="password"
+                        autoComplete="new-password"
+                        className="input"
+                        placeholder="Re-enter your new password"
+                        value={cognitoForm.confirmNewPassword}
+                        onChange={(e) =>
+                          setCognitoForm((prev) => ({
+                            ...prev,
+                            confirmNewPassword: e.target.value,
+                          }))
+                        }
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      className="btn btn-primary btn-lg"
+                      disabled={busy || !isCognitoConfigured}
+                    >
+                      {busy ? <span className="spinner" /> : <KeyRound size={17} />}
+                      {busy ? 'Resetting password...' : 'Reset Password'}
                     </button>
                   </form>
                 )}

@@ -1,8 +1,12 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { Hub } from 'aws-amplify/utils';
 import {
   AUTH_CONFIG,
   clearSession,
+  cognitoConfirmPasswordReset,
   cognitoConfirmSignUp,
+  cognitoRequestPasswordReset,
+  cognitoResendSignUpCode,
   cognitoSignIn,
   cognitoSignOut,
   cognitoSignUp,
@@ -34,8 +38,23 @@ export function AuthProvider({ children }) {
         if (active) setAuthReady(true);
       });
 
+    const stopListening = Hub.listen('auth', ({ payload }) => {
+      if (!active) return;
+      if (payload.event === 'signedOut' || payload.event === 'tokenRefresh_failure') {
+        clearSession();
+        setSession(null);
+      } else if (payload.event === 'tokenRefresh') {
+        getCognitoCurrentSession().then((refreshed) => {
+          if (active && refreshed) {
+            setSession(refreshed);
+          }
+        });
+      }
+    });
+
     return () => {
       active = false;
+      stopListening();
     };
   }, []);
 
@@ -61,6 +80,18 @@ export function AuthProvider({ children }) {
 
   const cognitoConfirm = async ({ email, code }) => {
     return cognitoConfirmSignUp({ email, code });
+  };
+
+  const cognitoResendCode = async (email) => {
+    return cognitoResendSignUpCode(email);
+  };
+
+  const cognitoForgotPassword = async (email) => {
+    return cognitoRequestPasswordReset(email);
+  };
+
+  const cognitoResetPassword = async ({ email, code, newPassword }) => {
+    return cognitoConfirmPasswordReset({ email, code, newPassword });
   };
 
   const setSessionFromExchange = ({ exchange, participant, isOrganizer: explicitOrganizer }) => {
@@ -118,6 +149,9 @@ export function AuthProvider({ children }) {
       cognitoLogin,
       cognitoRegister,
       cognitoConfirm,
+      cognitoResendCode,
+      cognitoForgotPassword,
+      cognitoResetPassword,
       setSessionFromExchange,
       logout,
     }),

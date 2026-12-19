@@ -1,9 +1,11 @@
 import {
+  confirmResetPassword,
   confirmSignUp,
   fetchAuthSession,
   fetchUserAttributes,
   getCurrentUser,
   resendSignUpCode,
+  resetPassword,
   signIn,
   signOut,
   signUp,
@@ -25,14 +27,21 @@ export interface SignInParams {
   password: string;
 }
 
+export interface ConfirmResetPasswordParams {
+  email: string;
+  confirmationCode: string;
+  newPassword: string;
+}
+
 export async function signUpWithEmail({ email, password, fullName }: SignUpParams) {
+  const normalizedEmail = email.trim().toLowerCase();
   return signUp({
-    username: email.trim().toLowerCase(),
+    username: normalizedEmail,
     password,
     options: {
       userAttributes: {
-        email: email.trim().toLowerCase(),
-        ...(fullName?.trim() ? { fullname: fullName.trim() } : {}),
+        email: normalizedEmail,
+        ...(fullName?.trim() ? { name: fullName.trim() } : {}),
       },
     },
   });
@@ -60,6 +69,24 @@ export async function signInWithEmail({ email, password }: SignInParams) {
 
 export async function signOutUser() {
   return signOut();
+}
+
+export async function requestPasswordReset(email: string) {
+  return resetPassword({
+    username: email.trim().toLowerCase(),
+  });
+}
+
+export async function confirmPasswordReset({
+  email,
+  confirmationCode,
+  newPassword,
+}: ConfirmResetPasswordParams) {
+  return confirmResetPassword({
+    username: email.trim().toLowerCase(),
+    confirmationCode: confirmationCode.trim(),
+    newPassword,
+  });
 }
 
 export async function getCurrentAuthenticatedUser() {

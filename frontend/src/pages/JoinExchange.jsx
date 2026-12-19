@@ -22,7 +22,17 @@ export default function JoinExchange() {
   const [loading, setLoading] = useState(false);
   const [joinedResult, setJoinedResult] = useState(null);
 
-  const { setSessionFromExchange } = useAuth();
+  const { isAwsMode, isCognitoSignedIn, session, setSessionFromExchange } = useAuth();
+
+  useEffect(() => {
+    if (isAwsMode && isCognitoSignedIn && session) {
+      setForm((prev) => ({
+        ...prev,
+        name: prev.name || session.name || '',
+        email: session.email || prev.email,
+      }));
+    }
+  }, [isAwsMode, isCognitoSignedIn, session]);
 
   useEffect(() => {
     const codeParam = searchParams.get('code');
@@ -252,7 +262,11 @@ export default function JoinExchange() {
                   placeholder="friend@example.com"
                   value={form.email}
                   onChange={handleChange}
+                  readOnly={isAwsMode && isCognitoSignedIn && Boolean(session?.email)}
                 />
+                {isAwsMode && isCognitoSignedIn && session?.email && (
+                  <span className="form-hint">Verified from your Amazon Cognito session.</span>
+                )}
                 {errors.email && <span className="field-error">{errors.email}</span>}
               </div>
 

@@ -415,13 +415,36 @@ export class DynamoRepository implements DataRepository {
     }));
 
     for (const batch of chunk([...deleteRequests, ...putRequests], 25)) {
-      await this.doc.send(
-        new BatchWriteCommand({
-          RequestItems: {
-            [this.config.assignmentTableName]: batch,
-          },
-        })
-      );
+      let pending: typeof batch | undefined = batch;
+      let attempt = 0;
+
+      while (pending && pending.length > 0) {
+        const response = await this.doc.send(
+          new BatchWriteCommand({
+            RequestItems: {
+              [this.config.assignmentTableName]: pending,
+            },
+          })
+        );
+
+        const unprocessed = response.UnprocessedItems?.[this.config.assignmentTableName] as
+          | typeof batch
+          | undefined;
+
+        if (!unprocessed || unprocessed.length === 0) {
+          break;
+        }
+
+        attempt += 1;
+        if (attempt > 5) {
+          throw new Error(
+            `DynamoDB BatchWriteCommand left ${unprocessed.length} unprocessed assignment items after retries.`
+          );
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 50 * 2 ** (attempt - 1)));
+        pending = unprocessed;
+      }
     }
   }
 

@@ -1222,3 +1222,75 @@ test('LambdaMatcherClient fails cleanly when unconfigured or on unhandled Functi
       !err.message.includes('secret-participant-id')
   );
 });
+
+test('DynamoRepository.replaceAssignmentsForExchange retries UnprocessedItems on BatchWriteCommand fallback', async () => {
+  const sentBatchSizes: number[] = [];
+  let simulatedThrottle = true;
+
+  const fakeDoc = {
+    async send(cmd: { constructor?: { name?: string }; input: Record<string, unknown> }) {
+      const cmdName = cmd.constructor?.name;
+      if (cmdName === 'QueryCommand') {
+        return { Items: [] };
+      }
+      if (cmdName === 'BatchWriteCommand') {
+        const requestItems = cmd.input.RequestItems as Record<string, unknown[]>;
+        const batch = requestItems.AssignmentTable ?? [];
+        sentBatchSizes.push(batch.length);
+        if (simulatedThrottle && batch.length > 0) {
+          simulatedThrottle = false;
+          return {
+            UnprocessedItems: {
+              AssignmentTable: [batch[0]],
+            },
+          };
+        }
+        return { UnprocessedItems: {} };
+      }
+      throw new Error(`Unexpected command: ${cmdName}`);
+    },
+  };
+
+  const repo = new DynamoRepository(
+    {
+      exchangeTableName: 'ExchangeTable',
+      participantTableName: 'ParticipantTable',
+      wishlistTableName: 'WishlistTable',
+      restrictionTableName: 'RestrictionTable',
+      assignmentTableName: 'AssignmentTable',
+      notificationTableName: 'NotificationTable',
+    },
+    fakeDoc as never
+  );
+
+  // 101 assignments forces BatchWriteCommand fallback (> 100 TransactWriteItems limit)
+  const assignments = Array.from({ length: 101 }, (_, i) => ({
+    assignmentId: `a-${i}`,
+    exchangeId: 'ex-big',
+    giverId: `p-${i}`,
+    recipientId: `p-${(i + 1) % 101}`,
+    createdAt: '2026-12-19T10:00:00.000Z',
+  }));
+
+  await repo.replaceAssignmentsForExchange('ex-big', assignments);
+  // Batches: 25 (1 throttled -> retried as 1), 25, 25, 25, 1
+  assert.deepEqual(sentBatchSizes, [25, 1, 25, 25, 25, 1]);
+});
+
+test('returns 404 for unexpected nested sub-paths under /exchanges and /restrictions', async () => {
+  const repo = new InMemoryRepository();
+  const matcher = new StubMatcherClient(() => []);
+  const handler = createApiHandler(() => new SecretSantaService(repo, matcher));
+
+  const badExchangePath = await handler(
+    makeApiEvent({ method: 'GET', path: '/exchanges/ex-1/extra' })
+  );
+  assert.equal(badExchangePath.statusCode, 404);
+  assert.equal(JSON.parse(badExchangePath.body).error.code, 'ROUTE_NOT_FOUND');
+
+  const badRestrictionPath = await handler(
+    makeApiEvent({ method: 'DELETE', path: '/restrictions/r-1/extra' })
+  );
+  assert.equal(badRestrictionPath.statusCode, 404);
+  assert.equal(JSON.parse(badRestrictionPath.body).error.code, 'ROUTE_NOT_FOUND');
+});
