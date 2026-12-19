@@ -7,8 +7,10 @@ Run all commands from the repo root in PowerShell.
 ## 1. Start DynamoDB Local
 
 ```powershell
-docker run -d --name dynamodb-local -p 8000:8000 amazon/dynamodb-local
+docker run -d --name dynamodb-local -p 8000:8000 amazon/dynamodb-local -jar DynamoDBLocal.jar -sharedDb
 ```
+
+`-sharedDb` makes all credentials and regions share the same local database file instead of isolating tables by access key/region.
 
 (If the container already exists from a previous session, start it with `docker start dynamodb-local`.)
 
@@ -68,7 +70,7 @@ To start from a clean slate (for example, to re-run `run_draw.json`):
 
 ```powershell
 docker rm -f dynamodb-local
-docker run -d --name dynamodb-local -p 8000:8000 amazon/dynamodb-local
+docker run -d --name dynamodb-local -p 8000:8000 amazon/dynamodb-local -jar DynamoDBLocal.jar -sharedDb
 .\.venv\Scripts\python.exe scripts\create_table.py
 .\.venv\Scripts\python.exe scripts\seed_data.py
 ```
