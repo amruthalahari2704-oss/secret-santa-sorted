@@ -18,15 +18,27 @@ from matching.matching import (
 class MatchingRepository:
     """Thin DynamoDB repository encapsulating Secret Santa persistence."""
 
-    def __init__(self, table: Any = None, table_name: str | None = None) -> None:
+    def __init__(
+        self,
+        table: Any = None,
+        table_name: str | None = None,
+        endpoint_url: str | None = None,
+    ) -> None:
         self._table = table
         self._table_name = table_name or os.environ.get("TABLE_NAME", "SecretSantaTable")
+        self._endpoint_url = (
+            endpoint_url if endpoint_url is not None else os.environ.get("DYNAMODB_ENDPOINT")
+        )
 
     def _get_table(self) -> Any:
         if self._table is None:
             import boto3  # Lazy import so local tests run without boto3 installed
 
-            self._table = boto3.resource("dynamodb").Table(self._table_name)
+            endpoint = (self._endpoint_url or "").strip()
+            resource_kwargs: dict[str, Any] = {"endpoint_url": endpoint} if endpoint else {}
+            self._table = boto3.resource("dynamodb", **resource_kwargs).Table(
+                self._table_name
+            )
         return self._table
 
     @staticmethod
@@ -139,6 +151,13 @@ def _extract_cognito_sub(event: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _extract_organizer_id(group: Mapping[str, Any]) -> str | None:
+    organizer = group.get("organizerId") or group.get("organizerSub")
+    if isinstance(organizer, str) and organizer.strip():
+        return organizer.strip()
+    return None
+
+
 def _resolve_repo(repo: Any | None) -> Any:
     return repo if repo is not None else MatchingRepository()
 
@@ -149,6 +168,10 @@ def runDraw(
     repo: Any | None = None,
 ) -> dict[str, Any]:
     """Lambda handler to compute and store Secret Santa assignments without leaking them."""
+    caller_sub = _extract_cognito_sub(event)
+    if not caller_sub:
+        return _response(401, {"error": "Unauthorized: missing Cognito sub."})
+
     try:
         body = _parse_body(event)
     except (json.JSONDecodeError, ValueError) as exc:
@@ -162,6 +185,16 @@ def runDraw(
     group = active_repo.get_group(group_id)
     if not group:
         return _response(404, {"error": "Group not found."})
+
+    organizer_id = _extract_organizer_id(group)
+    if not organizer_id or caller_sub != organizer_id:
+        return _response(
+            403,
+            {"error": "Forbidden: only the group organizer can run the draw."},
+        )
+
+    if group.get("status") == "DRAWN" or active_repo.get_assignments(group_id):
+        return _response(409, {"error": "Draw has already been run for this group."})
 
     members = list(group.get("members", []))
     restricted_pairs = [tuple(pair) for pair in group.get("restrictedPairs", [])]
@@ -190,6 +223,10 @@ def handleDropout(
     repo: Any | None = None,
 ) -> dict[str, Any]:
     """Lambda handler to handle a member dropout without exposing any assignments."""
+    caller_sub = _extract_cognito_sub(event)
+    if not caller_sub:
+        return _response(401, {"error": "Unauthorized: missing Cognito sub."})
+
     try:
         body = _parse_body(event)
     except (json.JSONDecodeError, ValueError) as exc:
@@ -205,8 +242,23 @@ def handleDropout(
 
     active_repo = _resolve_repo(repo)
     group = active_repo.get_group(group_id)
+    if not group:
+        return _response(404, {"error": "Group not found."})
+
+    organizer_id = _extract_organizer_id(group)
+    if caller_sub != organizer_id and caller_sub != dropout_id:
+        return _response(
+            403,
+            {
+                "error": (
+                    "Forbidden: only the group organizer or the dropping member "
+                    "can trigger a dropout."
+                )
+            },
+        )
+
     current_assignments = active_repo.get_assignments(group_id)
-    if not group or not current_assignments:
+    if not current_assignments:
         return _response(404, {"error": "Active draw not found for group."})
 
     restricted_pairs = [tuple(pair) for pair in group.get("restrictedPairs", [])]
@@ -250,6 +302,16 @@ def getMyAssignment(
         return _response(400, {"error": "groupId is required."})
 
     active_repo = _resolve_repo(repo)
+    group = active_repo.get_group(group_id)
+    if not group:
+        return _response(404, {"error": "Group not found."})
+
+    if caller_sub not in group.get("members", []):
+        return _response(
+            403,
+            {"error": "Forbidden: caller is not a member of this group."},
+        )
+
     recipient_id = active_repo.get_assignment_for_member(group_id, caller_sub)
     if recipient_id is None:
         return _response(404, {"error": "Assignment not found."})
