@@ -28,6 +28,18 @@ class InMemoryMatchingRepo:
         if group_id in self.groups:
             self.groups[group_id]["status"] = "DRAWN"
 
+    def update_group_members(
+        self,
+        group_id: str,
+        members: list[str],
+        restricted_pairs: list[list[str]],
+    ) -> None:
+        if group_id in self.groups:
+            self.groups[group_id]["members"] = list(members)
+            self.groups[group_id]["restrictedPairs"] = [
+                list(pair) for pair in restricted_pairs
+            ]
+
     def get_assignments(self, group_id: str) -> dict[str, str]:
         return dict(self.assignments.get(group_id, {}))
 
@@ -248,6 +260,42 @@ class TestHandlersNoLeakAndAuth:
         assert resp["statusCode"] == 400
         assert "assignments" not in json.loads(resp["body"])
 
+    def test_handle_dropout_removes_member_and_restricted_pairs_and_rejects_second_dropout(
+        self,
+    ) -> None:
+        repo = InMemoryMatchingRepo()
+        repo.groups["g2"] = {
+            "groupId": "g2",
+            "organizerId": "sub-a",
+            "members": ["sub-a", "sub-b", "sub-c", "sub-d", "sub-e"],
+            "restrictedPairs": [["sub-b", "sub-c"], ["sub-a", "sub-d"]],
+        }
+        repo.assignments["g2"] = {
+            "sub-a": "sub-b",
+            "sub-b": "sub-d",
+            "sub-d": "sub-c",
+            "sub-c": "sub-e",
+            "sub-e": "sub-a",
+        }
+
+        event = _cognito_rest_event("sub-a", body={"groupId": "g2", "dropoutId": "sub-b"})
+        first_resp = handleDropout(event, None, repo=repo)
+        assert first_resp["statusCode"] == 200
+
+        updated_group = repo.get_group("g2")
+        assert updated_group is not None
+        assert updated_group["members"] == ["sub-a", "sub-c", "sub-d", "sub-e"]
+        assert "sub-b" not in updated_group["members"]
+        assert updated_group["restrictedPairs"] == [["sub-a", "sub-d"]]
+
+        assignments_after_first = repo.get_assignments("g2")
+        second_resp = handleDropout(event, None, repo=repo)
+        assert second_resp["statusCode"] == 400
+        assert "error" in json.loads(second_resp["body"])
+        assert "assignments" not in json.loads(second_resp["body"])
+        assert repo.get_assignments("g2") == assignments_after_first
+        assert repo.get_group("g2")["members"] == ["sub-a", "sub-c", "sub-d", "sub-e"]
+
     def test_get_my_assignment_returns_only_caller_assignment(self) -> None:
         repo = InMemoryMatchingRepo()
         repo.groups["g3"] = {
@@ -351,6 +399,23 @@ class TestMatchingRepositoryWithMockTable:
         }
         assert repo.get_assignment_for_member("g1", "u1") == "u3"
         assert repo.get_assignments("g1") == {"u1": "u3", "u3": "u2", "u2": "u1"}
+
+        mock_table.update_item.reset_mock()
+        repo.update_group_members("g1", ["u1", "u3"], [["u1", "u3"]])
+        mock_table.update_item.assert_called_once_with(
+            Key={"PK": "GROUP#g1", "SK": "META"},
+            UpdateExpression=(
+                "SET #members = :members, #restrictedPairs = :restrictedPairs"
+            ),
+            ExpressionAttributeNames={
+                "#members": "members",
+                "#restrictedPairs": "restrictedPairs",
+            },
+            ExpressionAttributeValues={
+                ":members": ["u1", "u3"],
+                ":restrictedPairs": [["u1", "u3"]],
+            },
+        )
 
     def test_repository_uses_dynamodb_endpoint_only_when_set(self, monkeypatch) -> None:
         mock_resource = MagicMock()

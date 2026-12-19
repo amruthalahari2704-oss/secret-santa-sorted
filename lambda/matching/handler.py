@@ -85,6 +85,28 @@ class MatchingRepository:
             ExpressionAttributeValues={":status": "DRAWN"},
         )
 
+    def update_group_members(
+        self,
+        group_id: str,
+        members: list[str],
+        restricted_pairs: list[list[str]],
+    ) -> None:
+        """Persist updated members and restrictedPairs on the group META item."""
+        self._get_table().update_item(
+            Key={"PK": self._group_pk(group_id), "SK": "META"},
+            UpdateExpression=(
+                "SET #members = :members, #restrictedPairs = :restrictedPairs"
+            ),
+            ExpressionAttributeNames={
+                "#members": "members",
+                "#restrictedPairs": "restrictedPairs",
+            },
+            ExpressionAttributeValues={
+                ":members": members,
+                ":restrictedPairs": restricted_pairs,
+            },
+        )
+
     def get_assignments(self, group_id: str) -> dict[str, str]:
         """Fetch all current giver -> recipient assignments for a group."""
         response = self._get_table().query(
@@ -271,6 +293,17 @@ def handleDropout(
         return _response(422, {"error": str(exc)})
 
     active_repo.save_assignments(group_id, updated)
+    updated_members = [m for m in group.get("members", []) if m != dropout_id]
+    updated_restricted_pairs = [
+        list(pair)
+        for pair in group.get("restrictedPairs", [])
+        if dropout_id not in pair
+    ]
+    active_repo.update_group_members(
+        group_id,
+        updated_members,
+        updated_restricted_pairs,
+    )
     return _response(
         200,
         {
