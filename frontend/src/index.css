@@ -779,26 +779,7 @@ select {
   box-shadow: 0 0 8px #4ADE80;
 }
 
-/* Snowfall & Ambient Particles */
-.snowfall-layer {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-  z-index: 1;
-}
-
-.snowflake-dot {
-  position: absolute;
-  top: -12px;
-  border-radius: 50%;
-  background: #FFFFFF;
-  box-shadow: 0 0 6px rgba(255, 255, 255, 0.55);
-  animation-name: snowFall;
-  animation-timing-function: linear;
-  animation-iteration-count: infinite;
-}
-
+/* Ambient Golden Particles */
 .golden-particle {
   position: absolute;
   border-radius: 50%;
@@ -1700,15 +1681,6 @@ select {
   }
 }
 
-@keyframes snowFall {
-  0% {
-    transform: translate3d(0, -10px, 0);
-  }
-  100% {
-    transform: translate3d(var(--snow-drift, 16px), 105vh, 0);
-  }
-}
-
 @keyframes particleFloat {
   0%, 100% {
     opacity: 0.25;
@@ -1758,7 +1730,6 @@ select {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .snowflake-dot,
   .golden-particle,
   .santa-float,
   .bag-sway,

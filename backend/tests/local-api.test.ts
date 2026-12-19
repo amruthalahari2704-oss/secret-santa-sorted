@@ -3,8 +3,9 @@ import test from 'node:test';
 import type { APIGatewayProxyEvent } from 'aws-lambda';
 import { createApiHandler } from '../amplify/functions/api/handler.ts';
 import { handler as placeholderMatcherHandler } from '../amplify/functions/matcher-placeholder/handler.ts';
-import { HttpError } from '../amplify/functions/shared/http.ts';
-import type { MatcherClient } from '../amplify/functions/shared/matcherClient.ts';
+import { DynamoRepository } from '../amplify/functions/shared/dynamoRepository.ts';
+import { buildCorsHeaders, HttpError } from '../amplify/functions/shared/http.ts';
+import { LambdaMatcherClient, type MatcherClient } from '../amplify/functions/shared/matcherClient.ts';
 import { SecretSantaService } from '../amplify/functions/shared/service.ts';
 import type {
   MatcherAssignmentPair,
@@ -14,10 +15,11 @@ import type {
 import { InMemoryRepository } from './inMemoryRepository.ts';
 
 function makeApiEvent(options: {
-  method: 'GET' | 'POST' | 'OPTIONS';
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE' | 'OPTIONS';
   path: string;
   body?: unknown;
   query?: Record<string, string>;
+  headers?: Record<string, string>;
   user?: { sub: string; email: string; name?: string } | null;
 }): APIGatewayProxyEvent {
   return {
@@ -25,6 +27,7 @@ function makeApiEvent(options: {
     path: options.path,
     resource: options.path,
     queryStringParameters: options.query ?? null,
+    headers: options.headers ?? {},
     body: options.body !== undefined ? JSON.stringify(options.body) : null,
     requestContext: {
       authorizer:
@@ -382,4 +385,840 @@ test('rejects invalid matcher output that violates restrictions or self-draw', a
 
   assert.equal(drawRes.statusCode, 502);
   assert.equal(JSON.parse(drawRes.body).error.code, 'INVALID_MATCHER_RESULT');
+});
+
+test('GET /wishlist returns only caller wishlist and blocks outsiders', async () => {
+  const repo = new InMemoryRepository();
+  const aliceUser = { sub: 'alice', email: 'alice@example.com', name: 'Alice' };
+  const bobUser = { sub: 'bob', email: 'bob@example.com', name: 'Bob' };
+  const eveUser = { sub: 'eve', email: 'eve@example.com', name: 'Eve' };
+  const handler = createApiHandler(
+    () => new SecretSantaService(repo, new StubMatcherClient(() => []))
+  );
+
+  const created = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({
+          method: 'POST',
+          path: '/exchanges',
+          body: { name: 'Wishlist Privacy', budget: 40 },
+          user: aliceUser,
+        })
+      )
+    ).body
+  );
+  const exchangeId = created.exchange.exchangeId as string;
+  const alicePid = created.participant.participantId as string;
+
+  await handler(
+    makeApiEvent({
+      method: 'POST',
+      path: '/exchanges/join',
+      body: { joinCode: created.exchange.joinCode },
+      user: bobUser,
+    })
+  );
+
+  await handler(
+    makeApiEvent({
+      method: 'POST',
+      path: '/wishlist',
+      body: { exchangeId, gifts: ['Ceramic Mug'] },
+      user: aliceUser,
+    })
+  );
+  await handler(
+    makeApiEvent({
+      method: 'POST',
+      path: '/wishlist',
+      body: { exchangeId, gifts: ['Mechanical Keyboard'] },
+      user: bobUser,
+    })
+  );
+
+  // Even if Bob passes Alice's participantId, backend ignores it and returns Bob's own wishlist
+  const bobGet = await handler(
+    makeApiEvent({
+      method: 'GET',
+      path: '/wishlist',
+      query: { exchangeId, participantId: alicePid },
+      user: bobUser,
+    })
+  );
+  assert.equal(bobGet.statusCode, 200);
+  const bobBody = JSON.parse(bobGet.body);
+  assert.deepEqual(bobBody.gifts, ['Mechanical Keyboard']);
+
+  // Outsider gets 403
+  const eveGet = await handler(
+    makeApiEvent({
+      method: 'GET',
+      path: '/wishlist',
+      query: { exchangeId },
+      user: eveUser,
+    })
+  );
+  assert.equal(eveGet.statusCode, 403);
+
+  // Unauthenticated gets 401
+  const unauthGet = await handler(
+    makeApiEvent({
+      method: 'GET',
+      path: '/wishlist',
+      query: { exchangeId },
+      user: null,
+    })
+  );
+  assert.equal(unauthGet.statusCode, 401);
+});
+
+test('DELETE /restrictions/{restrictionId} enforces ownership, organizer override, and open state', async () => {
+  const repo = new InMemoryRepository();
+  const alice = { sub: 'alice', email: 'alice@example.com', name: 'Alice' };
+  const bob = { sub: 'bob', email: 'bob@example.com', name: 'Bob' };
+  const carol = { sub: 'carol', email: 'carol@example.com', name: 'Carol' };
+  let alicePid = '';
+  let bobPid = '';
+  let carolPid = '';
+
+  const matcher = new StubMatcherClient(() => [
+    { giverId: alicePid, recipientId: bobPid },
+    { giverId: bobPid, recipientId: carolPid },
+    { giverId: carolPid, recipientId: alicePid },
+  ]);
+  const handler = createApiHandler(() => new SecretSantaService(repo, matcher));
+
+  const created = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({
+          method: 'POST',
+          path: '/exchanges',
+          body: { name: 'Restriction Delete Test', budget: 25 },
+          user: alice,
+        })
+      )
+    ).body
+  );
+  const exchangeId = created.exchange.exchangeId as string;
+  const joinCode = created.exchange.joinCode as string;
+  alicePid = created.participant.participantId;
+  bobPid = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({ method: 'POST', path: '/exchanges/join', body: { joinCode }, user: bob })
+      )
+    ).body
+  ).participant.participantId;
+  carolPid = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({ method: 'POST', path: '/exchanges/join', body: { joinCode }, user: carol })
+      )
+    ).body
+  ).participant.participantId;
+
+  const r1 = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({
+          method: 'POST',
+          path: '/restrictions',
+          body: { exchangeId, forbiddenRecipientId: carolPid },
+          user: bob,
+        })
+      )
+    ).body
+  ).restriction.restrictionId as string;
+
+  // Carol cannot delete Bob's restriction
+  const carolDelete = await handler(
+    makeApiEvent({ method: 'DELETE', path: `/restrictions/${r1}`, user: carol })
+  );
+  assert.equal(carolDelete.statusCode, 403);
+
+  // Bob can delete his own restriction
+  const bobDelete = await handler(
+    makeApiEvent({ method: 'DELETE', path: `/restrictions/${r1}`, user: bob })
+  );
+  assert.equal(bobDelete.statusCode, 200);
+  assert.equal(JSON.parse(bobDelete.body).deletedRestrictionId, r1);
+
+  // Deleting again returns 404
+  const secondDelete = await handler(
+    makeApiEvent({ method: 'DELETE', path: `/restrictions/${r1}`, user: bob })
+  );
+  assert.equal(secondDelete.statusCode, 404);
+
+  // Organizer Alice can delete Carol's restriction
+  const r2 = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({
+          method: 'POST',
+          path: '/restrictions',
+          body: { exchangeId, forbiddenRecipientId: bobPid },
+          user: carol,
+        })
+      )
+    ).body
+  ).restriction.restrictionId as string;
+  const aliceDelete = await handler(
+    makeApiEvent({ method: 'DELETE', path: `/restrictions/${r2}`, user: alice })
+  );
+  assert.equal(aliceDelete.statusCode, 200);
+
+  // Add r3, draw, and confirm post-draw delete is blocked with 409
+  const r3 = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({
+          method: 'POST',
+          path: '/restrictions',
+          body: { exchangeId, forbiddenRecipientId: carolPid },
+          user: alice,
+        })
+      )
+    ).body
+  ).restriction.restrictionId as string;
+
+  await handler(
+    makeApiEvent({ method: 'POST', path: '/draw', body: { exchangeId }, user: alice })
+  );
+
+  const postDrawDelete = await handler(
+    makeApiEvent({ method: 'DELETE', path: `/restrictions/${r3}`, user: alice })
+  );
+  assert.equal(postDrawDelete.statusCode, 409);
+  assert.equal(JSON.parse(postDrawDelete.body).error.code, 'EXCHANGE_ALREADY_DRAWN');
+});
+
+test('PATCH /exchanges/{exchangeId} updates budget/name for organizer and notifies members', async () => {
+  const repo = new InMemoryRepository();
+  const alice = { sub: 'alice', email: 'alice@example.com', name: 'Alice' };
+  const bob = { sub: 'bob', email: 'bob@example.com', name: 'Bob' };
+  let alicePid = '';
+  let bobPid = '';
+
+  const handler = createApiHandler(
+    () =>
+      new SecretSantaService(
+        repo,
+        new StubMatcherClient(() => [
+          { giverId: alicePid, recipientId: bobPid },
+          { giverId: bobPid, recipientId: alicePid },
+        ])
+      )
+  );
+
+  const created = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({
+          method: 'POST',
+          path: '/exchanges',
+          body: { name: 'Initial Exchange', budget: 25 },
+          user: alice,
+        })
+      )
+    ).body
+  );
+  const exchangeId = created.exchange.exchangeId as string;
+  alicePid = created.participant.participantId;
+  bobPid = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({
+          method: 'POST',
+          path: '/exchanges/join',
+          body: { joinCode: created.exchange.joinCode },
+          user: bob,
+        })
+      )
+    ).body
+  ).participant.participantId;
+
+  // Non-organizer rejected with 403
+  const bobPatch = await handler(
+    makeApiEvent({
+      method: 'PATCH',
+      path: `/exchanges/${exchangeId}`,
+      body: { budget: 100 },
+      user: bob,
+    })
+  );
+  assert.equal(bobPatch.statusCode, 403);
+
+  // Invalid budget rejected with 400
+  const invalidBudget = await handler(
+    makeApiEvent({
+      method: 'PATCH',
+      path: `/exchanges/${exchangeId}`,
+      body: { budget: -10 },
+      user: alice,
+    })
+  );
+  assert.equal(invalidBudget.statusCode, 400);
+
+  // Empty update rejected with 400
+  const emptyPatch = await handler(
+    makeApiEvent({
+      method: 'PATCH',
+      path: `/exchanges/${exchangeId}`,
+      body: {},
+      user: alice,
+    })
+  );
+  assert.equal(emptyPatch.statusCode, 400);
+
+  // Organizer succeeds
+  const validPatch = await handler(
+    makeApiEvent({
+      method: 'PATCH',
+      path: `/exchanges/${exchangeId}`,
+      body: { name: 'Winter Gala 2026', budget: 50 },
+      user: alice,
+    })
+  );
+  assert.equal(validPatch.statusCode, 200);
+  const updated = JSON.parse(validPatch.body).exchange;
+  assert.equal(updated.name, 'Winter Gala 2026');
+  assert.equal(updated.budget, 50);
+
+  // Bob received BUDGET_UPDATED notification
+  const bobNotifs = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({ method: 'GET', path: '/notifications', user: bob })
+      )
+    ).body
+  );
+  assert.ok(bobNotifs.notifications.some((n: { type: string }) => n.type === 'BUDGET_UPDATED'));
+
+  // After draw, PATCH returns 409
+  await handler(
+    makeApiEvent({ method: 'POST', path: '/draw', body: { exchangeId }, user: alice })
+  );
+  const postDrawPatch = await handler(
+    makeApiEvent({
+      method: 'PATCH',
+      path: `/exchanges/${exchangeId}`,
+      body: { budget: 60 },
+      user: alice,
+    })
+  );
+  assert.equal(postDrawPatch.statusCode, 409);
+});
+
+test('prevents concurrent duplicate draws and preserves first assignment set', async () => {
+  const repo = new InMemoryRepository();
+  const alice = { sub: 'alice', email: 'alice@example.com', name: 'Alice' };
+  const bob = { sub: 'bob', email: 'bob@example.com', name: 'Bob' };
+  const carol = { sub: 'carol', email: 'carol@example.com', name: 'Carol' };
+  let alicePid = '';
+  let bobPid = '';
+  let carolPid = '';
+  let drawAttempt = 0;
+
+  const matcher: MatcherClient = {
+    async generateAssignments(input) {
+      drawAttempt += 1;
+      const attempt = drawAttempt;
+      // Delay slightly so both concurrent calls pass the initial status read.
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      return {
+        exchangeId: input.exchangeId,
+        assignments:
+          attempt === 1
+            ? [
+                { giverId: alicePid, recipientId: bobPid },
+                { giverId: bobPid, recipientId: carolPid },
+                { giverId: carolPid, recipientId: alicePid },
+              ]
+            : [
+                { giverId: alicePid, recipientId: carolPid },
+                { giverId: carolPid, recipientId: bobPid },
+                { giverId: bobPid, recipientId: alicePid },
+              ],
+      };
+    },
+  };
+
+  const handler = createApiHandler(() => new SecretSantaService(repo, matcher));
+
+  const created = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({
+          method: 'POST',
+          path: '/exchanges',
+          body: { name: 'Race Condition Test', budget: 30 },
+          user: alice,
+        })
+      )
+    ).body
+  );
+  const exchangeId = created.exchange.exchangeId as string;
+  const joinCode = created.exchange.joinCode as string;
+  alicePid = created.participant.participantId;
+  bobPid = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({ method: 'POST', path: '/exchanges/join', body: { joinCode }, user: bob })
+      )
+    ).body
+  ).participant.participantId;
+  carolPid = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({ method: 'POST', path: '/exchanges/join', body: { joinCode }, user: carol })
+      )
+    ).body
+  ).participant.participantId;
+
+  const [res1, res2] = await Promise.all([
+    handler(makeApiEvent({ method: 'POST', path: '/draw', body: { exchangeId }, user: alice })),
+    handler(makeApiEvent({ method: 'POST', path: '/draw', body: { exchangeId }, user: alice })),
+  ]);
+
+  const statuses = [res1.statusCode, res2.statusCode].sort();
+  assert.deepEqual(statuses, [200, 409]);
+
+  // First draw won and was NOT overwritten by the second concurrent call
+  const aliceAssignment = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({
+          method: 'GET',
+          path: '/my-assignment',
+          query: { exchangeId },
+          user: alice,
+        })
+      )
+    ).body
+  );
+  assert.equal(aliceAssignment.recipient.participantId, bobPid);
+});
+
+test('dropout rollback keeps participant ACTIVE and assignments intact when matcher returns 422', async () => {
+  const repo = new InMemoryRepository();
+  const alice = { sub: 'alice', email: 'alice@example.com', name: 'Alice' };
+  const bob = { sub: 'bob', email: 'bob@example.com', name: 'Bob' };
+  const carol = { sub: 'carol', email: 'carol@example.com', name: 'Carol' };
+  const dave = { sub: 'dave', email: 'dave@example.com', name: 'Dave' };
+  let alicePid = '';
+  let bobPid = '';
+  let carolPid = '';
+  let davePid = '';
+
+  const matcher: MatcherClient = {
+    async generateAssignments(input) {
+      if (input.mode === 'REDRAW_AFTER_DROPOUT') {
+        throw new HttpError(
+          422,
+          'NO_VALID_ASSIGNMENT',
+          'No valid Secret Santa assignment exists for the given constraints.'
+        );
+      }
+      return {
+        exchangeId: input.exchangeId,
+        assignments: [
+          { giverId: alicePid, recipientId: bobPid },
+          { giverId: bobPid, recipientId: carolPid },
+          { giverId: carolPid, recipientId: davePid },
+          { giverId: davePid, recipientId: alicePid },
+        ],
+      };
+    },
+  };
+
+  const handler = createApiHandler(() => new SecretSantaService(repo, matcher));
+
+  const created = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({
+          method: 'POST',
+          path: '/exchanges',
+          body: { name: 'Rollback Test', budget: 35 },
+          user: alice,
+        })
+      )
+    ).body
+  );
+  const exchangeId = created.exchange.exchangeId as string;
+  const joinCode = created.exchange.joinCode as string;
+  alicePid = created.participant.participantId;
+  bobPid = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({ method: 'POST', path: '/exchanges/join', body: { joinCode }, user: bob })
+      )
+    ).body
+  ).participant.participantId;
+  carolPid = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({ method: 'POST', path: '/exchanges/join', body: { joinCode }, user: carol })
+      )
+    ).body
+  ).participant.participantId;
+  davePid = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({ method: 'POST', path: '/exchanges/join', body: { joinCode }, user: dave })
+      )
+    ).body
+  ).participant.participantId;
+
+  await handler(
+    makeApiEvent({ method: 'POST', path: '/draw', body: { exchangeId }, user: alice })
+  );
+
+  const dropoutRes = await handler(
+    makeApiEvent({
+      method: 'POST',
+      path: '/dropout',
+      body: { exchangeId, participantId: davePid },
+      user: alice,
+    })
+  );
+  assert.equal(dropoutRes.statusCode, 422);
+  assert.equal(JSON.parse(dropoutRes.body).error.code, 'NO_VALID_ASSIGNMENT');
+
+  // Verify Dave is STILL ACTIVE and assignments are completely intact!
+  const daveRecord = await repo.getParticipantById(davePid);
+  assert.equal(daveRecord?.status, 'ACTIVE');
+  const exchangeRecord = await repo.getExchangeById(exchangeId);
+  assert.equal(exchangeRecord?.status, 'DRAWN');
+  const assignments = await repo.listAssignmentsByExchange(exchangeId);
+  assert.equal(assignments.length, 4);
+
+  // Dave can still retrieve his original assignment
+  const daveAssignment = await handler(
+    makeApiEvent({
+      method: 'GET',
+      path: '/my-assignment',
+      query: { exchangeId },
+      user: dave,
+    })
+  );
+  assert.equal(daveAssignment.statusCode, 200);
+  assert.equal(JSON.parse(daveAssignment.body).recipient.participantId, alicePid);
+});
+
+test('notifications are private, leak zero assignment data, and enforce ownership on mark-read', async () => {
+  const repo = new InMemoryRepository();
+  const alice = { sub: 'alice', email: 'alice@example.com', name: 'Alice' };
+  const bob = { sub: 'bob', email: 'bob@example.com', name: 'Bob' };
+  const eve = { sub: 'eve', email: 'eve@example.com', name: 'Eve' };
+  let alicePid = '';
+  let bobPid = '';
+
+  const handler = createApiHandler(
+    () =>
+      new SecretSantaService(
+        repo,
+        new StubMatcherClient(() => [
+          { giverId: alicePid, recipientId: bobPid },
+          { giverId: bobPid, recipientId: alicePid },
+        ])
+      )
+  );
+
+  const created = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({
+          method: 'POST',
+          path: '/exchanges',
+          body: { name: 'Notif Privacy', budget: 20 },
+          user: alice,
+        })
+      )
+    ).body
+  );
+  const exchangeId = created.exchange.exchangeId as string;
+  alicePid = created.participant.participantId;
+  bobPid = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({
+          method: 'POST',
+          path: '/exchanges/join',
+          body: { joinCode: created.exchange.joinCode },
+          user: bob,
+        })
+      )
+    ).body
+  ).participant.participantId;
+
+  await handler(
+    makeApiEvent({ method: 'POST', path: '/draw', body: { exchangeId }, user: alice })
+  );
+
+  // Unauthenticated rejected
+  const unauthRes = await handler(
+    makeApiEvent({ method: 'GET', path: '/notifications', user: null })
+  );
+  assert.equal(unauthRes.statusCode, 401);
+
+  const aliceNotifs = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({
+          method: 'GET',
+          path: '/notifications',
+          query: { exchangeId },
+          user: alice,
+        })
+      )
+    ).body
+  );
+  assert.ok(aliceNotifs.notifications.length >= 2); // EXCHANGE_JOINED + DRAW_COMPLETED
+  assert.equal(aliceNotifs.unreadCount, aliceNotifs.notifications.length);
+
+  // DRAW_COMPLETED notification must never contain recipient participantId
+  const drawNotif = aliceNotifs.notifications.find(
+    (n: { type: string }) => n.type === 'DRAW_COMPLETED'
+  );
+  assert.ok(drawNotif);
+  assert.equal(drawNotif.message.includes(bobPid), false);
+
+  // Eve cannot mark Alice's notification read
+  const eveRead = await handler(
+    makeApiEvent({
+      method: 'POST',
+      path: `/notifications/${drawNotif.notificationId}/read`,
+      user: eve,
+    })
+  );
+  assert.equal(eveRead.statusCode, 403);
+
+  // Alice can mark her notification read
+  const aliceRead = await handler(
+    makeApiEvent({
+      method: 'POST',
+      path: `/notifications/${drawNotif.notificationId}/read`,
+      user: alice,
+    })
+  );
+  assert.equal(aliceRead.statusCode, 200);
+  const readBody = JSON.parse(aliceRead.body);
+  assert.equal(readBody.notification.read, true);
+  assert.ok(readBody.notification.readAt);
+
+  // Unread count decrements
+  const afterRead = JSON.parse(
+    (
+      await handler(
+        makeApiEvent({
+          method: 'GET',
+          path: '/notifications',
+          query: { exchangeId },
+          user: alice,
+        })
+      )
+    ).body
+  );
+  assert.equal(afterRead.unreadCount, aliceNotifs.unreadCount - 1);
+});
+
+test('DynamoRepository.updateExchangeStatus sends conditional status expression', async () => {
+  const sentCommands: Array<{ input: Record<string, unknown> }> = [];
+  const fakeDoc = {
+    async send(cmd: { input: Record<string, unknown> }) {
+      sentCommands.push(cmd);
+      return {};
+    },
+  };
+
+  const repo = new DynamoRepository(
+    {
+      exchangeTableName: 'ExchangeTable',
+      participantTableName: 'ParticipantTable',
+      wishlistTableName: 'WishlistTable',
+      restrictionTableName: 'RestrictionTable',
+      assignmentTableName: 'AssignmentTable',
+      notificationTableName: 'NotificationTable',
+    },
+    fakeDoc as never
+  );
+
+  await repo.updateExchangeStatus('ex-1', 'DRAWN', '2026-12-19T10:00:00.000Z', 'OPEN');
+  assert.equal(sentCommands.length, 1);
+  assert.equal(
+    sentCommands[0].input.ConditionExpression,
+    'attribute_exists(exchangeId) AND #status = :expectedStatus'
+  );
+  const vals = sentCommands[0].input.ExpressionAttributeValues as Record<string, unknown>;
+  assert.equal(vals[':expectedStatus'], 'OPEN');
+  assert.equal(vals[':status'], 'DRAWN');
+});
+
+test('CORS headers never emit wildcard and echo only configured origins', () => {
+  const previous = process.env.ALLOWED_ORIGINS;
+  process.env.ALLOWED_ORIGINS = 'https://secretsanta.example.com, http://localhost:5173';
+  try {
+    const allowed = buildCorsHeaders('https://secretsanta.example.com');
+    assert.equal(allowed['Access-Control-Allow-Origin'], 'https://secretsanta.example.com');
+    assert.equal(allowed.Vary, 'Origin');
+    assert.ok(allowed['Access-Control-Allow-Methods'].includes('PATCH'));
+    assert.ok(allowed['Access-Control-Allow-Methods'].includes('DELETE'));
+
+    const disallowed = buildCorsHeaders('https://evil.example.net');
+    assert.equal(disallowed['Access-Control-Allow-Origin'], undefined);
+  } finally {
+    if (previous === undefined) {
+      delete process.env.ALLOWED_ORIGINS;
+    } else {
+      process.env.ALLOWED_ORIGINS = previous;
+    }
+  }
+});
+
+test('LambdaMatcherClient invokes GenerateAssignmentsFunction with RequestResponse and validates direct response', async () => {
+  const captured: Array<{ input: Record<string, unknown> }> = [];
+  const fakeLambda = {
+    async send(cmd: { input: Record<string, unknown> }) {
+      captured.push(cmd);
+      return {
+        Payload: Buffer.from(
+          JSON.stringify({
+            exchangeId: 'ex-42',
+            assignments: [
+              { giverId: 'p1', recipientId: 'p2' },
+              { giverId: 'p2', recipientId: 'p1' },
+            ],
+            metadata: { algorithmVersion: '1.0.0' },
+          })
+        ),
+      };
+    },
+  };
+
+  const client = new LambdaMatcherClient('GenerateAssignmentsFunction', fakeLambda as never);
+  const res = await client.generateAssignments({
+    exchangeId: 'ex-42',
+    mode: 'INITIAL_DRAW',
+    participants: [
+      { participantId: 'p1', name: 'Alice' },
+      { participantId: 'p2', name: 'Bob' },
+    ],
+    restrictions: [],
+  });
+
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].input.FunctionName, 'GenerateAssignmentsFunction');
+  assert.equal(captured[0].input.InvocationType, 'RequestResponse');
+  assert.equal(res.exchangeId, 'ex-42');
+  assert.equal(res.assignments.length, 2);
+});
+
+test('LambdaMatcherClient maps wrapped 422 error payload and rejects mismatched exchangeId', async () => {
+  const errorLambda = {
+    async send() {
+      return {
+        Payload: Buffer.from(
+          JSON.stringify({
+            statusCode: 422,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              error: {
+                code: 'NO_VALID_ASSIGNMENT',
+                message: 'No valid Secret Santa assignment exists for the given constraints.',
+              },
+            }),
+          })
+        ),
+      };
+    },
+  };
+
+  const errorClient = new LambdaMatcherClient('GenerateAssignmentsFunction', errorLambda as never);
+  await assert.rejects(
+    () =>
+      errorClient.generateAssignments({
+        exchangeId: 'ex-99',
+        mode: 'INITIAL_DRAW',
+        participants: [
+          { participantId: 'p1', name: 'Alice' },
+          { participantId: 'p2', name: 'Bob' },
+        ],
+        restrictions: [],
+      }),
+    (err: unknown) =>
+      err instanceof HttpError && err.statusCode === 422 && err.code === 'NO_VALID_ASSIGNMENT'
+  );
+
+  const mismatchLambda = {
+    async send() {
+      return {
+        Payload: Buffer.from(
+          JSON.stringify({
+            exchangeId: 'wrong-exchange',
+            assignments: [],
+          })
+        ),
+      };
+    },
+  };
+  const mismatchClient = new LambdaMatcherClient(
+    'GenerateAssignmentsFunction',
+    mismatchLambda as never
+  );
+  await assert.rejects(
+    () =>
+      mismatchClient.generateAssignments({
+        exchangeId: 'ex-99',
+        mode: 'INITIAL_DRAW',
+        participants: [],
+        restrictions: [],
+      }),
+    (err: unknown) =>
+      err instanceof HttpError && err.statusCode === 502 && err.code === 'INVALID_MATCHER_RESULT'
+  );
+});
+
+test('LambdaMatcherClient fails cleanly when unconfigured or on unhandled FunctionError', async () => {
+  const unconfigured = new LambdaMatcherClient('');
+  await assert.rejects(
+    () =>
+      unconfigured.generateAssignments({
+        exchangeId: 'ex-1',
+        mode: 'INITIAL_DRAW',
+        participants: [],
+        restrictions: [],
+      }),
+    (err: unknown) =>
+      err instanceof HttpError && err.statusCode === 500 && err.code === 'MATCHER_NOT_CONFIGURED'
+  );
+
+  const crashingLambda = {
+    async send() {
+      return {
+        FunctionError: 'Unhandled',
+        Payload: Buffer.from(JSON.stringify({ errorMessage: 'secret-participant-id leaked?' })),
+      };
+    },
+  };
+  const crashingClient = new LambdaMatcherClient(
+    'GenerateAssignmentsFunction',
+    crashingLambda as never
+  );
+  await assert.rejects(
+    () =>
+      crashingClient.generateAssignments({
+        exchangeId: 'ex-1',
+        mode: 'INITIAL_DRAW',
+        participants: [],
+        restrictions: [],
+      }),
+    (err: unknown) =>
+      err instanceof HttpError &&
+      err.statusCode === 502 &&
+      err.code === 'MATCHER_INVOCATION_FAILED' &&
+      !err.message.includes('secret-participant-id')
+  );
 });

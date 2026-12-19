@@ -86,6 +86,24 @@ const schema = a
         index('exchangeId').name('assignmentsByExchangeId'),
         index('giverId').name('assignmentsByGiverId'),
       ]),
+
+    Notification: a
+      .model({
+        notificationId: a.id().required(),
+        userId: a.string().required(),
+        exchangeId: a.id().required(),
+        type: a.string().required(),
+        title: a.string().required(),
+        message: a.string().required(),
+        read: a.boolean().required(),
+        createdAt: a.string().required(),
+        readAt: a.string(),
+      })
+      .identifier(['notificationId'])
+      .secondaryIndexes((index) => [
+        index('userId').name('notificationsByUserId'),
+        index('exchangeId').name('notificationsByExchangeId'),
+      ]),
   })
   .authorization((allow) => [allow.resource(apiFunction)]);
 

@@ -157,8 +157,9 @@ Every assignment returned by `generateAssignments` therefore passes `validateMat
 ## Teammate Follow-Ups (Not Edited in This Branch)
 
 - **Member 1 (`frontend/`):** Align `frontend/src/services/api.js` routes, HTTP methods, payload keys, `exchangeId` vs `joinCode`, status casing, and error parsing (`data.error?.message`), and wire Cognito JWT retrieval in `frontend/src/services/authService.js`.
-- **Member 2 (`backend/`):**
-  - Wire `MATCHER_FUNCTION_NAME` to the deployed `GenerateAssignmentsFunction`.
-  - Consider adding `ConditionExpression: '#status = :open'` in `updateExchangeStatus` for concurrent draw safety.
-  - Consider updating participant status to `DROPPED_OUT` *after* the matcher succeeds in `handleDropout` so a `422` failure does not leave the participant stuck as dropped out.
-  - Decide with Member 1 whether to add `DELETE /restrictions` and/or organizer-managed restrictions, or simplify the frontend UI to self-restrictions only.
+- **Phase 2 & 3 Completed (on `hackathon-integration`):**
+  - Wired `GenerateAssignmentsFunction` in `backend/amplify/backend.ts` (replacing `matcher-placeholder`) with strict `lambda:InvokeFunction` IAM permissions and supporting both external SAM stack ARN binding and isolated CDK Python 3.12 bundling.
+  - Replaced broad `grantReadWriteData` calls with least-privilege per-table DynamoDB IAM actions (zero `dynamodb:Scan`).
+  - Added conditional `#status = :open` draw transition for concurrent draw safety and moved participant `DROPPED_OUT` mutation after matcher validation in `handleDropout`.
+  - Added `GET /wishlist`, `DELETE /restrictions/{restrictionId}`, `PATCH /exchanges/{exchangeId}`, private `Notification` model, `GET /notifications`, and `POST /notifications/{notificationId}/read`.
+  - See [docs/aws-architecture.md](docs/aws-architecture.md) for the full diagram, IAM matrix, and deployment guide.

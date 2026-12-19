@@ -3,7 +3,6 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { AlertCircle, ArrowRight, CheckCircle2, Gift, Sparkles, Ticket } from 'lucide-react';
 import { joinExchange } from '../services/api';
 import { useAuth } from '../context/AuthContext';
-import SnowfallLayer from '../components/SnowfallLayer';
 import {
   DiamondDivider,
   FestiveGiftCluster,
@@ -159,7 +158,6 @@ export default function JoinExchange() {
           {/* Left Festive Invitation Panel */}
           <aside className="split-festive-panel">
             <SnowCapDecor />
-            <SnowfallLayer variant="subtle" />
 
             <div style={{ position: 'relative', zIndex: 1 }}>
               <span className="badge badge-gold" style={{ marginBottom: 14 }}>

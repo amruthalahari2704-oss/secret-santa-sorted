@@ -2,6 +2,7 @@ import type {
   Assignment,
   Exchange,
   ExchangeStatus,
+  Notification,
   Participant,
   ParticipantStatus,
   Restriction,
@@ -18,7 +19,17 @@ export interface DataRepository {
   createExchange(exchange: Exchange): Promise<void>;
   getExchangeById(exchangeId: string): Promise<Exchange | null>;
   getExchangeByJoinCode(joinCode: string): Promise<Exchange | null>;
-  updateExchangeStatus(exchangeId: string, status: ExchangeStatus, updatedAt: string): Promise<void>;
+  updateExchangeStatus(
+    exchangeId: string,
+    status: ExchangeStatus,
+    updatedAt: string,
+    expectedCurrentStatus?: ExchangeStatus
+  ): Promise<void>;
+  updateExchangeDetails(
+    exchangeId: string,
+    updates: { name?: string; budget?: number },
+    updatedAt: string
+  ): Promise<Exchange>;
 
   // Participant
   createParticipant(participant: Participant): Promise<void>;
@@ -37,6 +48,8 @@ export interface DataRepository {
 
   // Restriction
   createRestriction(restriction: Restriction): Promise<void>;
+  getRestrictionById(restrictionId: string): Promise<Restriction | null>;
+  deleteRestriction(restrictionId: string): Promise<void>;
   listRestrictionsByExchange(exchangeId: string): Promise<Restriction[]>;
   listRestrictionsByGiver(exchangeId: string, giverId: string): Promise<Restriction[]>;
 
@@ -44,4 +57,14 @@ export interface DataRepository {
   replaceAssignmentsForExchange(exchangeId: string, assignments: Assignment[]): Promise<void>;
   listAssignmentsByExchange(exchangeId: string): Promise<Assignment[]>;
   getAssignmentByGiver(exchangeId: string, giverId: string): Promise<Assignment | null>;
+
+  // Notification
+  createNotification(notification: Notification): Promise<void>;
+  getNotificationById(notificationId: string): Promise<Notification | null>;
+  listNotificationsByUser(userId: string, exchangeId?: string): Promise<Notification[]>;
+  markNotificationRead(
+    notificationId: string,
+    userId: string,
+    readAt: string
+  ): Promise<Notification>;
 }

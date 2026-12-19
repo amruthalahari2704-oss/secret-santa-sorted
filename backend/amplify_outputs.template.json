@@ -3,7 +3,7 @@
   "version": "1.3",
   "auth": {
     "user_pool_id": "<generated-by-ampx-sandbox>",
-    "aws_region": "us-east-1",
+    "aws_region": "ap-south-1",
     "user_pool_client_id": "<generated-by-ampx-sandbox>",
     "standard_required_attributes": ["email"],
     "username_attributes": ["email"],
@@ -18,16 +18,21 @@
   },
   "data": {
     "url": "<generated-by-ampx-sandbox>",
-    "aws_region": "us-east-1",
+    "aws_region": "ap-south-1",
     "default_authorization_type": "AMAZON_COGNITO_USER_POOLS"
   },
   "custom": {
     "API": {
       "SecretSantaApi": {
-        "endpoint": "https://<api-id>.execute-api.us-east-1.amazonaws.com/prod/",
-        "region": "us-east-1",
+        "endpoint": "https://<api-id>.execute-api.ap-south-1.amazonaws.com/prod/",
+        "region": "ap-south-1",
         "apiName": "SecretSantaApi"
       }
+    },
+    "Matcher": {
+      "functionName": "<generated-or-sam-GenerateAssignmentsFunctionName>",
+      "functionArn": "arn:aws:lambda:ap-south-1:<account-id>:function:<GenerateAssignmentsFunctionName>",
+      "mode": "EXTERNAL_SAM | AMPLIFY_BUNDLED_PYTHON"
     }
   }
 }

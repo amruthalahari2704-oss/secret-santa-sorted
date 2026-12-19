@@ -15,7 +15,6 @@ import {
 import { getMyAssignment } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import AppShell from '../components/AppShell';
-import SnowfallLayer from '../components/SnowfallLayer';
 import {
   DiamondDivider,
   MagicRevealGiftBox,
@@ -33,19 +32,21 @@ export default function Reveal() {
   const [opening, setOpening] = useState(false);
   const [revealed, setRevealed] = useState(false);
 
+  const exchangeRef = session?.exchangeId || session?.exchangeCode;
+
   const loadAssignment = useCallback(async () => {
-    if (!session?.exchangeCode || !session?.participantId) return;
+    if (!exchangeRef || !session?.participantId) return;
     setLoading(true);
     setError('');
     try {
-      const data = await getMyAssignment(session.exchangeCode, session.participantId);
+      const data = await getMyAssignment(exchangeRef, session.participantId);
       setAssignment(data);
     } catch (err) {
       setError(err.message || 'Unable to check your Secret Santa assignment.');
     } finally {
       setLoading(false);
     }
-  }, [session?.exchangeCode, session?.participantId]);
+  }, [exchangeRef, session?.participantId]);
 
   useEffect(() => {
     loadAssignment();
@@ -64,7 +65,6 @@ export default function Reveal() {
     return (
       <AppShell darkStage>
         <div className="reveal-magic-stage">
-          <SnowfallLayer variant="reveal" />
           <div style={{ position: 'relative', zIndex: 1, padding: '64px 20px', textAlign: 'center' }}>
             <div
               className="spinner"
@@ -93,7 +93,6 @@ export default function Reveal() {
       <AppShell darkStage>
         <div className="reveal-magic-stage" style={{ textAlign: 'center' }}>
           <SnowCapDecor />
-          <SnowfallLayer variant="reveal" />
           <div style={{ position: 'relative', zIndex: 1, padding: '44px 24px' }}>
             <div
               className="empty-state-icon"
@@ -131,7 +130,6 @@ export default function Reveal() {
     <AppShell darkStage>
       <div className="reveal-magic-stage">
         <SnowCapDecor />
-        <SnowfallLayer variant="reveal" />
 
         <div className="reveal-stage" style={{ position: 'relative', zIndex: 1 }}>
           <div style={{ marginBottom: 24 }}>

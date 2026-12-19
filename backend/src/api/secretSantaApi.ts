@@ -8,8 +8,10 @@ import type {
   GiftItem,
   JoinExchangeInput,
   MyAssignmentResponse,
+  Notification,
   Participant,
   Restriction,
+  UpdateExchangeInput,
   UpsertWishlistInput,
   Wishlist,
 } from '../../amplify/functions/shared/types.ts';
@@ -54,7 +56,11 @@ export function createSecretSantaApiClient(options: ApiClientOptions = {}) {
     };
   };
 
-  async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+  async function request<T>(
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    path: string,
+    body?: unknown
+  ): Promise<T> {
     const authHeaders = await resolveHeaders();
     const response = await fetch(`${resolveBaseUrl()}${path}`, {
       method,
@@ -118,8 +124,23 @@ export function createSecretSantaApiClient(options: ApiClientOptions = {}) {
       }>('GET', `/exchanges/${encodeURIComponent(exchangeId)}`);
     },
 
+    updateExchange(exchangeId: string, input: UpdateExchangeInput) {
+      return request<{ exchange: Exchange }>(
+        'PATCH',
+        `/exchanges/${encodeURIComponent(exchangeId)}`,
+        input
+      );
+    },
+
     saveWishlist(input: UpsertWishlistInput) {
       return request<{ wishlist: Wishlist }>('POST', '/wishlist', input);
+    },
+
+    getMyWishlist(exchangeId: string) {
+      return request<{ wishlist: Wishlist | null; gifts: GiftItem[] }>(
+        'GET',
+        `/wishlist?exchangeId=${encodeURIComponent(exchangeId)}`
+      );
     },
 
     addRestriction(input: AddRestrictionInput) {
@@ -128,6 +149,15 @@ export function createSecretSantaApiClient(options: ApiClientOptions = {}) {
         '/restrictions',
         input
       );
+    },
+
+    deleteRestriction(restrictionId: string, exchangeId?: string) {
+      const qs = exchangeId ? `?exchangeId=${encodeURIComponent(exchangeId)}` : '';
+      return request<{
+        message: string;
+        deletedRestrictionId: string;
+        exchangeId: string;
+      }>('DELETE', `/restrictions/${encodeURIComponent(restrictionId)}${qs}`);
     },
 
     triggerDraw(exchangeId: string) {
@@ -154,6 +184,21 @@ export function createSecretSantaApiClient(options: ApiClientOptions = {}) {
         status: 'OPEN' | 'DRAWN' | 'COMPLETED';
         redrawn: boolean;
       }>('POST', '/dropout', input);
+    },
+
+    listNotifications(exchangeId?: string) {
+      const qs = exchangeId ? `?exchangeId=${encodeURIComponent(exchangeId)}` : '';
+      return request<{ notifications: Notification[]; unreadCount: number }>(
+        'GET',
+        `/notifications${qs}`
+      );
+    },
+
+    markNotificationRead(notificationId: string) {
+      return request<{ notification: Notification }>(
+        'POST',
+        `/notifications/${encodeURIComponent(notificationId)}/read`
+      );
     },
   };
 }

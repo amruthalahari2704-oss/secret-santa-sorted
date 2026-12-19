@@ -33,13 +33,15 @@ export default function Wishlist() {
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState(null);
 
+  const exchangeRef = session?.exchangeId || session?.exchangeCode;
+
   const loadData = useCallback(async () => {
-    if (!session?.exchangeCode || !session?.participantId) return;
+    if (!exchangeRef || !session?.participantId) return;
     setLoading(true);
     try {
       const [exData, listData] = await Promise.all([
-        getExchange(session.exchangeCode),
-        getWishlist(session.exchangeCode, session.participantId),
+        getExchange(exchangeRef),
+        getWishlist(exchangeRef, session.participantId),
       ]);
       setExchange(exData);
       setItems(listData);
@@ -48,7 +50,7 @@ export default function Wishlist() {
     } finally {
       setLoading(false);
     }
-  }, [session?.exchangeCode, session?.participantId]);
+  }, [exchangeRef, session?.participantId]);
 
   useEffect(() => {
     loadData();
@@ -106,7 +108,7 @@ export default function Wishlist() {
         updatedItems = [newItem, ...items];
       }
 
-      const saved = await saveWishlist(session.exchangeCode, session.participantId, updatedItems);
+      const saved = await saveWishlist(exchangeRef, session.participantId, updatedItems);
       setItems(saved);
       resetForm();
       setNotice({
@@ -137,7 +139,7 @@ export default function Wishlist() {
     setSaving(true);
     try {
       const updated = items.filter((item) => item.id !== itemId);
-      const saved = await saveWishlist(session.exchangeCode, session.participantId, updated);
+      const saved = await saveWishlist(exchangeRef, session.participantId, updated);
       setItems(saved);
       if (editingId === itemId) resetForm();
       setNotice({ type: 'success', text: 'Wishlist item removed.' });

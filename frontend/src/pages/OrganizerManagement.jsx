@@ -16,6 +16,7 @@ import {
   getExchange,
   removeParticipant,
   removeRestriction,
+  updateExchange,
 } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import AppShell from '../components/AppShell';
@@ -32,24 +33,60 @@ export default function OrganizerManagement() {
   const [participantAId, setParticipantAId] = useState('');
   const [participantBId, setParticipantBId] = useState('');
   const [reason, setReason] = useState('');
+  const [settingsForm, setSettingsForm] = useState({ name: '', budget: '' });
   const [confirmModal, setConfirmModal] = useState(null);
 
+  const exchangeRef = session?.exchangeId || session?.exchangeCode;
+
   const loadExchange = useCallback(async () => {
-    if (!session?.exchangeCode) return;
+    if (!exchangeRef) return;
     setLoading(true);
     try {
-      const data = await getExchange(session.exchangeCode);
+      const data = await getExchange(exchangeRef);
       setExchange(data);
+      setSettingsForm({
+        name: data.name || '',
+        budget: data.budget !== undefined ? String(data.budget) : '',
+      });
     } catch (err) {
       setNotice({ type: 'error', text: err.message || 'Unable to load exchange.' });
     } finally {
       setLoading(false);
     }
-  }, [session?.exchangeCode]);
+  }, [exchangeRef]);
 
   useEffect(() => {
     loadExchange();
   }, [loadExchange]);
+
+  const handleSaveSettings = async (e) => {
+    e.preventDefault();
+    setNotice(null);
+    const trimmedName = settingsForm.name.trim();
+    const numericBudget = Number(settingsForm.budget);
+    if (!trimmedName) {
+      setNotice({ type: 'error', text: 'Exchange name cannot be empty.' });
+      return;
+    }
+    if (!Number.isFinite(numericBudget) || numericBudget <= 0) {
+      setNotice({ type: 'error', text: 'Budget must be a positive number.' });
+      return;
+    }
+
+    setBusy(true);
+    try {
+      await updateExchange(exchangeRef, { name: trimmedName, budget: numericBudget });
+      await loadExchange();
+      setNotice({
+        type: 'success',
+        text: 'Exchange settings updated! Participants have been notified privately.',
+      });
+    } catch (err) {
+      setNotice({ type: 'error', text: err.message || 'Unable to update exchange settings.' });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleAddRestriction = async (e) => {
     e.preventDefault();
@@ -60,7 +97,7 @@ export default function OrganizerManagement() {
     }
     setBusy(true);
     try {
-      await addRestriction(exchange.code, {
+      await addRestriction(exchangeRef, {
         participantAId,
         participantBId,
         reason,
@@ -81,7 +118,7 @@ export default function OrganizerManagement() {
     setBusy(true);
     setNotice(null);
     try {
-      await removeRestriction(exchange.code, restrictionId);
+      await removeRestriction(exchangeRef, restrictionId);
       await loadExchange();
       setNotice({ type: 'success', text: 'Restriction removed.' });
     } catch (err) {
@@ -95,7 +132,7 @@ export default function OrganizerManagement() {
     setBusy(true);
     setNotice(null);
     try {
-      await generateAssignments(exchange.code);
+      await generateAssignments(exchangeRef);
       await loadExchange();
       setNotice({
         type: 'success',
@@ -142,9 +179,9 @@ export default function OrganizerManagement() {
     setBusy(true);
     setNotice(null);
     try {
-      await removeParticipant(exchange.code, confirmModal.participant.id);
+      await removeParticipant(exchangeRef, confirmModal.participant.id);
       if (andRematch) {
-        await generateAssignments(exchange.code);
+        await generateAssignments(exchangeRef);
         setNotice({
           type: 'success',
           text: `${confirmModal.participant.name} removed and fresh Secret Santa assignments generated.`,
@@ -271,6 +308,64 @@ export default function OrganizerManagement() {
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Exchange Budget & Name Settings (PATCH /exchanges/{exchangeId}) */}
+      <div className="card" style={{ marginBottom: 22 }}>
+        <div style={{ marginBottom: 14 }}>
+          <h2 style={{ fontSize: '1.16rem', color: 'var(--deep-green)' }}>
+            Exchange Name &amp; Budget Settings
+          </h2>
+          <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', marginTop: 3 }}>
+            {isAssigned
+              ? 'Settings are locked after the Secret Santa draw has been completed.'
+              : 'Update the exchange title or INR gift budget before running the draw. Active members are notified privately.'}
+          </p>
+        </div>
+
+        <form
+          onSubmit={handleSaveSettings}
+          className="grid-3"
+          style={{ gap: 12, alignItems: 'end' }}
+        >
+          <div className="form-group">
+            <label htmlFor="org-exchange-name" className="form-label">
+              Exchange Name
+            </label>
+            <input
+              id="org-exchange-name"
+              type="text"
+              className="input"
+              disabled={busy || isAssigned}
+              value={settingsForm.name}
+              onChange={(e) => setSettingsForm((prev) => ({ ...prev, name: e.target.value }))}
+            />
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="org-exchange-budget" className="form-label">
+              Gift Budget (INR)
+            </label>
+            <input
+              id="org-exchange-budget"
+              type="number"
+              min="1"
+              step="50"
+              className="input"
+              disabled={busy || isAssigned}
+              value={settingsForm.budget}
+              onChange={(e) => setSettingsForm((prev) => ({ ...prev, budget: e.target.value }))}
+            />
+          </div>
+
+          <button
+            type="submit"
+            className="btn btn-secondary"
+            disabled={busy || isAssigned}
+          >
+            Save Settings
+          </button>
+        </form>
       </div>
 
       <div className="dashboard-columns">

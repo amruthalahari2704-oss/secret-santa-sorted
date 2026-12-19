@@ -3,8 +3,21 @@ import { ShieldAlert } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 export default function ProtectedRoute({ children, requireOrganizer = false }) {
-  const { isAuthenticated, isOrganizer } = useAuth();
+  const { authReady, isAuthenticated, isOrganizer } = useAuth();
   const location = useLocation();
+
+  if (!authReady) {
+    return (
+      <section className="page-section">
+        <div className="container" style={{ maxWidth: 480, textAlign: 'center' }}>
+          <div className="card" style={{ padding: '36px 24px' }}>
+            <div className="spinner" style={{ margin: '0 auto 10px', color: 'var(--forest-green)' }} />
+            <p style={{ color: 'var(--text-secondary)' }}>Checking session...</p>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   if (!isAuthenticated) {
     return <Navigate to="/login" replace state={{ from: location.pathname }} />;

@@ -14,11 +14,23 @@ import type {
   JoinExchangeInput,
   MatcherAssignmentPair,
   MyAssignmentResponse,
+  Notification,
+  NotificationType,
   Participant,
   Restriction,
+  UpdateExchangeInput,
   UpsertWishlistInput,
   Wishlist,
 } from './types.ts';
+
+function isConditionalCheckFailed(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    (error as { name?: unknown }).name === 'ConditionalCheckFailedException'
+  );
+}
 
 const JOIN_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -201,6 +213,40 @@ export class SecretSantaService {
     return participant;
   }
 
+  private async notifyUsersSafe(
+    userIds: Iterable<string>,
+    payload: {
+      exchangeId: string;
+      type: NotificationType;
+      title: string;
+      message: string;
+    }
+  ): Promise<void> {
+    const uniqueUserIds = Array.from(new Set(userIds)).filter((id) => id.trim().length > 0);
+    if (uniqueUserIds.length === 0) return;
+
+    const now = new Date().toISOString();
+    await Promise.all(
+      uniqueUserIds.map(async (userId) => {
+        const notification: Notification = {
+          notificationId: randomUUID(),
+          userId,
+          exchangeId: payload.exchangeId,
+          type: payload.type,
+          title: payload.title,
+          message: payload.message,
+          read: false,
+          createdAt: now,
+        };
+        try {
+          await this.repo.createNotification(notification);
+        } catch {
+          // Notifications must never roll back an already-committed core exchange operation.
+        }
+      })
+    );
+  }
+
   async createExchange(user: AuthenticatedUser, input: CreateExchangeInput) {
     const name = typeof input.name === 'string' ? input.name.trim() : '';
     if (!name || name.length > 100) {
@@ -296,11 +342,115 @@ export class SecretSantaService {
 
     await this.repo.createParticipant(participant);
 
+    if (exchange.organizerId !== user.userId) {
+      await this.notifyUsersSafe([exchange.organizerId], {
+        exchangeId: exchange.exchangeId,
+        type: 'EXCHANGE_JOINED',
+        title: 'New participant joined',
+        message: `${participant.name} joined "${exchange.name}".`,
+      });
+    }
+
     return {
       exchange,
       participant,
       alreadyJoined: false,
     };
+  }
+
+  async updateExchange(user: AuthenticatedUser, exchangeId: string, input: UpdateExchangeInput) {
+    const exchange = await this.requireExchange(exchangeId);
+
+    if (exchange.organizerId !== user.userId) {
+      throw new HttpError(
+        403,
+        'FORBIDDEN_NOT_ORGANIZER',
+        'Only the exchange organizer can update exchange settings.'
+      );
+    }
+
+    if (exchange.status !== 'OPEN') {
+      throw new HttpError(
+        409,
+        'EXCHANGE_NOT_OPEN',
+        'Exchange name and budget can only be updated before the draw.'
+      );
+    }
+
+    const updates: { name?: string; budget?: number } = {};
+    if (input.name !== undefined) {
+      const name = typeof input.name === 'string' ? input.name.trim() : '';
+      if (!name || name.length > 100) {
+        throw new HttpError(
+          400,
+          'INVALID_EXCHANGE_NAME',
+          'Exchange `name` must be between 1 and 100 characters.'
+        );
+      }
+      updates.name = name;
+    }
+
+    if (input.budget !== undefined) {
+      if (
+        typeof input.budget !== 'number' ||
+        !Number.isFinite(input.budget) ||
+        input.budget <= 0
+      ) {
+        throw new HttpError(400, 'INVALID_BUDGET', '`budget` must be a positive number.');
+      }
+      updates.budget = Math.round(input.budget * 100) / 100;
+    }
+
+    if (updates.name === undefined && updates.budget === undefined) {
+      throw new HttpError(
+        400,
+        'NO_UPDATE_FIELDS',
+        'Provide at least one field to update (`name` or `budget`).'
+      );
+    }
+
+    const now = new Date().toISOString();
+    let updated: Exchange;
+    try {
+      updated = await this.repo.updateExchangeDetails(exchange.exchangeId, updates, now);
+    } catch (error) {
+      if (isConditionalCheckFailed(error)) {
+        throw new HttpError(
+          409,
+          'EXCHANGE_NOT_OPEN',
+          'Exchange settings cannot be updated after the draw has started or completed.'
+        );
+      }
+      throw error;
+    }
+
+    const activeParticipants = (
+      await this.repo.listParticipantsByExchange(exchange.exchangeId)
+    ).filter((p) => p.status === 'ACTIVE');
+
+    if (updates.budget !== undefined && updates.budget !== exchange.budget) {
+      await this.notifyUsersSafe(
+        activeParticipants.map((p) => p.userId),
+        {
+          exchangeId: exchange.exchangeId,
+          type: 'BUDGET_UPDATED',
+          title: 'Exchange budget updated',
+          message: `The gift budget for "${updated.name}" is now ${updated.budget}.`,
+        }
+      );
+    } else if (updates.name !== undefined && updates.name !== exchange.name) {
+      await this.notifyUsersSafe(
+        activeParticipants.map((p) => p.userId),
+        {
+          exchangeId: exchange.exchangeId,
+          type: 'EXCHANGE_UPDATED',
+          title: 'Exchange details updated',
+          message: `Your exchange has been renamed to "${updated.name}".`,
+        }
+      );
+    }
+
+    return { exchange: updated };
   }
 
   async upsertWishlist(user: AuthenticatedUser, input: UpsertWishlistInput) {
@@ -323,6 +473,21 @@ export class SecretSantaService {
 
     await this.repo.upsertWishlist(wishlist);
     return { wishlist };
+  }
+
+  async getMyWishlist(user: AuthenticatedUser, exchangeId: string) {
+    const exchange = await this.requireExchange(exchangeId);
+    const participant = await this.requireActiveMembership(exchange.exchangeId, user.userId);
+
+    const wishlist = await this.repo.getWishlistByParticipantAndExchange(
+      participant.participantId,
+      exchange.exchangeId
+    );
+
+    return {
+      wishlist,
+      gifts: wishlist?.gifts ?? [],
+    };
   }
 
   async addRestriction(user: AuthenticatedUser, input: AddRestrictionInput) {
@@ -390,6 +555,61 @@ export class SecretSantaService {
     };
   }
 
+  async deleteRestriction(user: AuthenticatedUser, restrictionId: string, exchangeId?: string) {
+    if (!restrictionId || typeof restrictionId !== 'string' || !restrictionId.trim()) {
+      throw new HttpError(400, 'INVALID_RESTRICTION_ID', '`restrictionId` is required.');
+    }
+
+    const restriction = await this.repo.getRestrictionById(restrictionId.trim());
+    if (!restriction) {
+      throw new HttpError(404, 'RESTRICTION_NOT_FOUND', 'Restriction not found.');
+    }
+
+    if (exchangeId && exchangeId.trim() && restriction.exchangeId !== exchangeId.trim()) {
+      throw new HttpError(
+        404,
+        'RESTRICTION_NOT_FOUND',
+        'Restriction not found in the specified exchange.'
+      );
+    }
+
+    const exchange = await this.requireExchange(restriction.exchangeId);
+    if (exchange.status !== 'OPEN') {
+      throw new HttpError(
+        409,
+        'EXCHANGE_ALREADY_DRAWN',
+        'Restrictions cannot be deleted after the draw has occurred.'
+      );
+    }
+
+    const isOrganizer = exchange.organizerId === user.userId;
+    if (!isOrganizer) {
+      const caller = await this.requireActiveMembership(exchange.exchangeId, user.userId);
+      if (caller.participantId !== restriction.giverId) {
+        throw new HttpError(
+          403,
+          'FORBIDDEN_DELETE_RESTRICTION',
+          'You can only delete your own pairing restrictions unless you are the organizer.'
+        );
+      }
+    }
+
+    try {
+      await this.repo.deleteRestriction(restriction.restrictionId);
+    } catch (error) {
+      if (isConditionalCheckFailed(error)) {
+        throw new HttpError(404, 'RESTRICTION_NOT_FOUND', 'Restriction not found.');
+      }
+      throw error;
+    }
+
+    return {
+      message: 'Restriction removed successfully.',
+      deletedRestrictionId: restriction.restrictionId,
+      exchangeId: restriction.exchangeId,
+    };
+  }
+
   async drawExchange(user: AuthenticatedUser, input: DrawExchangeInput) {
     const exchange = await this.requireExchange(input.exchangeId);
 
@@ -450,8 +670,47 @@ export class SecretSantaService {
       createdAt: now,
     }));
 
-    await this.repo.replaceAssignmentsForExchange(exchange.exchangeId, assignmentRecords);
-    await this.repo.updateExchangeStatus(exchange.exchangeId, 'DRAWN', now);
+    // Atomically transition OPEN -> DRAWN BEFORE writing assignments so concurrent draws
+    // cannot overwrite each other's assignment records.
+    try {
+      await this.repo.updateExchangeStatus(exchange.exchangeId, 'DRAWN', now, 'OPEN');
+    } catch (error) {
+      if (isConditionalCheckFailed(error)) {
+        throw new HttpError(
+          409,
+          'EXCHANGE_ALREADY_DRAWN',
+          'This exchange has already been drawn.'
+        );
+      }
+      throw error;
+    }
+
+    try {
+      await this.repo.replaceAssignmentsForExchange(exchange.exchangeId, assignmentRecords);
+    } catch (error) {
+      // Roll back status to OPEN if persisting assignments fails so organizer can retry cleanly.
+      try {
+        await this.repo.updateExchangeStatus(
+          exchange.exchangeId,
+          'OPEN',
+          new Date().toISOString(),
+          'DRAWN'
+        );
+      } catch {
+        // Preserve original write failure error.
+      }
+      throw error;
+    }
+
+    await this.notifyUsersSafe(
+      activeParticipants.map((p) => p.userId),
+      {
+        exchangeId: exchange.exchangeId,
+        type: 'DRAW_COMPLETED',
+        title: 'Your Secret Santa match is ready!',
+        message: `The draw for "${exchange.name}" is complete. Open your private reveal page to view your assigned recipient.`,
+      }
+    );
 
     // Security: NEVER return assignment pairs in the draw response.
     return {
@@ -546,9 +805,14 @@ export class SecretSantaService {
       throw new HttpError(409, 'ALREADY_DROPPED_OUT', 'Participant has already dropped out.');
     }
 
-    await this.repo.updateParticipantStatus(target.participantId, 'DROPPED_OUT');
-
     if (exchange.status === 'OPEN') {
+      await this.repo.updateParticipantStatus(target.participantId, 'DROPPED_OUT');
+      await this.notifyUsersSafe([exchange.organizerId], {
+        exchangeId: exchange.exchangeId,
+        type: 'PARTICIPANT_DROPPED_OUT',
+        title: 'Participant dropped out',
+        message: `${target.name} dropped out of "${exchange.name}" before the draw.`,
+      });
       return {
         message: 'Participant dropped out successfully.',
         exchangeId: exchange.exchangeId,
@@ -558,13 +822,27 @@ export class SecretSantaService {
       };
     }
 
+    // Compute remaining active participants WITHOUT mutating DB first, so a matcher
+    // failure (e.g. 422 NO_VALID_ASSIGNMENT) leaves the participant ACTIVE and intact.
     const allParticipants = await this.repo.listParticipantsByExchange(exchange.exchangeId);
-    const remainingActive = allParticipants.filter((p) => p.status === 'ACTIVE');
+    const remainingActive = allParticipants.filter(
+      (p) => p.status === 'ACTIVE' && p.participantId !== target.participantId
+    );
     const now = new Date().toISOString();
 
     if (remainingActive.length < 2) {
       await this.repo.replaceAssignmentsForExchange(exchange.exchangeId, []);
-      await this.repo.updateExchangeStatus(exchange.exchangeId, 'OPEN', now);
+      await this.repo.updateExchangeStatus(exchange.exchangeId, 'OPEN', now, exchange.status);
+      await this.repo.updateParticipantStatus(target.participantId, 'DROPPED_OUT');
+      await this.notifyUsersSafe(
+        remainingActive.map((p) => p.userId),
+        {
+          exchangeId: exchange.exchangeId,
+          type: 'PARTICIPANT_DROPPED_OUT',
+          title: 'Exchange reopened after dropout',
+          message: `A participant dropped out of "${exchange.name}". Fewer than 2 participants remain, so the exchange has been reopened.`,
+        }
+      );
       return {
         message:
           'Participant dropped out; fewer than 2 active participants remain, so assignments were cleared and exchange reopened.',
@@ -610,8 +888,27 @@ export class SecretSantaService {
       createdAt: now,
     }));
 
+    // Persist new assignments first, then mark participant DROPPED_OUT.
     await this.repo.replaceAssignmentsForExchange(exchange.exchangeId, replacementAssignments);
+    await this.repo.updateParticipantStatus(target.participantId, 'DROPPED_OUT');
     await this.repo.updateExchangeStatus(exchange.exchangeId, 'DRAWN', now);
+
+    await this.notifyUsersSafe(
+      remainingActive.map((p) => p.userId),
+      {
+        exchangeId: exchange.exchangeId,
+        type: 'ASSIGNMENT_UPDATED',
+        title: 'Secret Santa assignments updated',
+        message: `A participant left "${exchange.name}" and valid assignments were refreshed. Check your private reveal page to confirm your recipient.`,
+      }
+    );
+
+    await this.notifyUsersSafe([target.userId], {
+      exchangeId: exchange.exchangeId,
+      type: 'PARTICIPANT_DROPPED_OUT',
+      title: 'Removed from exchange',
+      message: `You have been removed from "${exchange.name}".`,
+    });
 
     // Security: NEVER expose other participants' assignments in dropout response.
     return {
@@ -621,6 +918,62 @@ export class SecretSantaService {
       status: 'DRAWN' as const,
       redrawn: true,
     };
+  }
+
+  async listNotifications(user: AuthenticatedUser, exchangeId?: string) {
+    const trimmedExchangeId = exchangeId?.trim() || undefined;
+    const notifications = await this.repo.listNotificationsByUser(
+      user.userId,
+      trimmedExchangeId
+    );
+    const unreadCount = notifications.filter((n) => !n.read).length;
+
+    return {
+      notifications,
+      unreadCount,
+    };
+  }
+
+  async markNotificationRead(user: AuthenticatedUser, notificationId: string) {
+    if (!notificationId || typeof notificationId !== 'string' || !notificationId.trim()) {
+      throw new HttpError(400, 'INVALID_NOTIFICATION_ID', '`notificationId` is required.');
+    }
+
+    const existing = await this.repo.getNotificationById(notificationId.trim());
+    if (!existing) {
+      throw new HttpError(404, 'NOTIFICATION_NOT_FOUND', 'Notification not found.');
+    }
+
+    if (existing.userId !== user.userId) {
+      throw new HttpError(
+        403,
+        'FORBIDDEN_NOTIFICATION_ACCESS',
+        'You can only update your own notifications.'
+      );
+    }
+
+    if (existing.read) {
+      return { notification: existing };
+    }
+
+    const readAt = new Date().toISOString();
+    try {
+      const updated = await this.repo.markNotificationRead(
+        existing.notificationId,
+        user.userId,
+        readAt
+      );
+      return { notification: updated };
+    } catch (error) {
+      if (isConditionalCheckFailed(error)) {
+        throw new HttpError(
+          403,
+          'FORBIDDEN_NOTIFICATION_ACCESS',
+          'You can only update your own notifications.'
+        );
+      }
+      throw error;
+    }
   }
 
   /**

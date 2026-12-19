@@ -1,5 +1,12 @@
 export type ExchangeStatus = 'OPEN' | 'DRAWN' | 'COMPLETED';
 export type ParticipantStatus = 'ACTIVE' | 'DROPPED_OUT';
+export type NotificationType =
+  | 'EXCHANGE_JOINED'
+  | 'DRAW_COMPLETED'
+  | 'ASSIGNMENT_UPDATED'
+  | 'PARTICIPANT_DROPPED_OUT'
+  | 'BUDGET_UPDATED'
+  | 'EXCHANGE_UPDATED';
 
 export interface Exchange {
   exchangeId: string;
@@ -55,6 +62,18 @@ export interface Assignment {
   createdAt: string;
 }
 
+export interface Notification {
+  notificationId: string;
+  userId: string;
+  exchangeId: string;
+  type: NotificationType;
+  title: string;
+  message: string;
+  read: boolean;
+  createdAt: string;
+  readAt?: string;
+}
+
 export interface AuthenticatedUser {
   userId: string;
   email: string;
@@ -100,6 +119,11 @@ export interface CreateExchangeInput {
   name: string;
   budget: number;
   organizerName?: string;
+}
+
+export interface UpdateExchangeInput {
+  name?: string;
+  budget?: number;
 }
 
 export interface JoinExchangeInput {

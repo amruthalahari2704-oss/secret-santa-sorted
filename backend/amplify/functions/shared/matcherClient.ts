@@ -66,11 +66,16 @@ export class LambdaMatcherClient implements MatcherClient {
         throw new HttpError(
           501,
           'MATCHER_NOT_IMPLEMENTED',
-          'Matching algorithm placeholder reached. Member 3 must implement the matching Lambda.'
+          'Matching algorithm placeholder reached. Deploy GenerateAssignmentsFunction and configure MATCHER_FUNCTION_NAME.'
         );
       }
 
-      throw new HttpError(502, 'MATCHER_INVOCATION_FAILED', message);
+      // Avoid echoing potentially sensitive runtime details from unhandled matcher exceptions.
+      throw new HttpError(
+        502,
+        'MATCHER_INVOCATION_FAILED',
+        'Matching Lambda failed to compute assignments.'
+      );
     }
 
     // Support both direct MatcherInvokeResponse and API-style { statusCode, body } payloads
@@ -81,9 +86,20 @@ export class LambdaMatcherClient implements MatcherClient {
       'body' in parsed
     ) {
       const wrapped = parsed as { statusCode: number; body: string };
-      const bodyParsed = JSON.parse(wrapped.body) as MatcherInvokeResponse & {
+      let bodyParsed: MatcherInvokeResponse & {
         error?: { code?: string; message?: string };
       };
+      try {
+        bodyParsed = JSON.parse(wrapped.body) as MatcherInvokeResponse & {
+          error?: { code?: string; message?: string };
+        };
+      } catch {
+        throw new HttpError(
+          502,
+          'INVALID_MATCHER_JSON',
+          'Matching Lambda returned an invalid wrapped JSON body.'
+        );
+      }
       if (wrapped.statusCode >= 400) {
         throw new HttpError(
           wrapped.statusCode,
@@ -91,9 +107,30 @@ export class LambdaMatcherClient implements MatcherClient {
           bodyParsed.error?.message ?? 'Matching Lambda returned an error status.'
         );
       }
+      if (bodyParsed.exchangeId !== input.exchangeId || !Array.isArray(bodyParsed.assignments)) {
+        throw new HttpError(
+          502,
+          'INVALID_MATCHER_RESULT',
+          'Matching Lambda returned a mismatched exchangeId or invalid assignments list.'
+        );
+      }
       return bodyParsed;
     }
 
-    return parsed as MatcherInvokeResponse;
+    const direct = parsed as MatcherInvokeResponse;
+    if (
+      typeof direct !== 'object' ||
+      direct === null ||
+      direct.exchangeId !== input.exchangeId ||
+      !Array.isArray(direct.assignments)
+    ) {
+      throw new HttpError(
+        502,
+        'INVALID_MATCHER_RESULT',
+        'Matching Lambda returned a mismatched exchangeId or invalid assignments list.'
+      );
+    }
+
+    return direct;
   }
 }

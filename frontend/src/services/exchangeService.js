@@ -1,4 +1,5 @@
 import { generateSecretSantaPairs } from './matchingService';
+import { pushLocalNotifications } from './notificationService';
 
 const EXCHANGES_STORAGE_KEY = 'sss_exchanges_v1';
 const ASSIGNMENTS_STORAGE_KEY = 'sss_private_assignments_v1';
@@ -299,10 +300,70 @@ export function joinExchangeLocal({ name, email, code }) {
   exchanges[normalizedCode] = exchange;
   writeExchangesMap(exchanges);
 
+  pushLocalNotifications([exchange.organizerId], {
+    exchangeId: exchange.code,
+    type: 'EXCHANGE_JOINED',
+    title: 'New participant joined',
+    message: `${participant.name} joined "${exchange.name}".`,
+  });
+
   return {
     exchange,
     participant,
   };
+}
+
+export function updateExchangeLocal(code, { name, budget }) {
+  const exchanges = readExchangesMap();
+  const normalizedCode = normalizeCode(code);
+  const exchange = exchanges[normalizedCode];
+
+  if (!exchange) throw new Error('Exchange not found.');
+  if (exchange.status === 'assigned') {
+    throw new Error('Exchange name and budget can only be updated before the draw.');
+  }
+
+  const prevBudget = exchange.budget;
+  const prevName = exchange.name;
+
+  if (name !== undefined) {
+    const trimmed = String(name).trim();
+    if (!trimmed || trimmed.length > 100) {
+      throw new Error('Exchange name must be between 1 and 100 characters.');
+    }
+    exchange.name = trimmed;
+  }
+
+  if (budget !== undefined) {
+    const num = Number(budget);
+    if (!Number.isFinite(num) || num <= 0) {
+      throw new Error('Budget must be a positive number.');
+    }
+    exchange.budget = Math.round(num * 100) / 100;
+  }
+
+  exchange.updatedAt = new Date().toISOString();
+  exchanges[normalizedCode] = exchange;
+  writeExchangesMap(exchanges);
+
+  const memberIds = exchange.participants.map((p) => p.id);
+  if (budget !== undefined && exchange.budget !== prevBudget) {
+    pushLocalNotifications(memberIds, {
+      exchangeId: exchange.code,
+      type: 'BUDGET_UPDATED',
+      title: 'Exchange budget updated',
+      message: `The gift budget for "${exchange.name}" is now INR ${exchange.budget}.`,
+    });
+  } else if (name !== undefined && exchange.name !== prevName) {
+    pushLocalNotifications(memberIds, {
+      exchangeId: exchange.code,
+      type: 'EXCHANGE_UPDATED',
+      title: 'Exchange details updated',
+      message: `Your exchange has been renamed to "${exchange.name}".`,
+    });
+  }
+
+  return { exchange };
 }
 
 export function addRestrictionLocal(code, { participantAId, participantBId, reason = '' }) {
@@ -383,6 +444,18 @@ export function removeParticipantLocal(code, participantId) {
   exchanges[normalizedCode] = exchange;
   writeExchangesMap(exchanges);
 
+  pushLocalNotifications(
+    exchange.participants.map((p) => p.id),
+    {
+      exchangeId: exchange.code,
+      type: 'PARTICIPANT_DROPPED_OUT',
+      title: wasAssigned ? 'Draw reopened after dropout' : 'Participant removed',
+      message: wasAssigned
+        ? `A participant left "${exchange.name}" and previous pairings were cleared until the organizer runs a new draw.`
+        : `A participant left "${exchange.name}".`,
+    }
+  );
+
   return exchange;
 }
 
@@ -408,6 +481,16 @@ export function generateAssignmentsLocal(code) {
   exchange.generationCount = (exchange.generationCount || 0) + 1;
   exchanges[normalizedCode] = exchange;
   writeExchangesMap(exchanges);
+
+  pushLocalNotifications(
+    exchange.participants.map((p) => p.id),
+    {
+      exchangeId: exchange.code,
+      type: 'DRAW_COMPLETED',
+      title: 'Your Secret Santa match is ready!',
+      message: `The draw for "${exchange.name}" is complete. Open your private reveal page to view your assigned recipient.`,
+    }
+  );
 
   // Never expose full assignment map to callers — return only summary metadata
   return {

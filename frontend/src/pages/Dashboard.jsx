@@ -25,6 +25,7 @@ import {
 } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import AppShell from '../components/AppShell';
+import NotificationsPanel from '../components/NotificationsPanel';
 import ParticipantCard from '../components/ParticipantCard';
 import { formatDate, formatINR } from '../utils/validation';
 
@@ -42,20 +43,23 @@ export default function Dashboard() {
   const [restrictionReason, setRestrictionReason] = useState('');
   const [restrictionLoading, setRestrictionLoading] = useState(false);
   const [drawLoading, setDrawLoading] = useState(false);
+  const [notifRefreshKey, setNotifRefreshKey] = useState(0);
+
+  const exchangeRef = session?.exchangeId || session?.exchangeCode;
 
   const loadExchange = useCallback(async () => {
-    if (!session?.exchangeCode) return;
+    if (!exchangeRef) return;
     setLoading(true);
     setError('');
     try {
-      const data = await getExchange(session.exchangeCode);
+      const data = await getExchange(exchangeRef);
       setExchange(data);
     } catch (err) {
       setError(err.message || 'Failed to load exchange details.');
     } finally {
       setLoading(false);
     }
-  }, [session?.exchangeCode]);
+  }, [exchangeRef]);
 
   useEffect(() => {
     loadExchange();
@@ -82,7 +86,7 @@ export default function Dashboard() {
 
     setRestrictionLoading(true);
     try {
-      await addRestriction(exchange.code, {
+      await addRestriction(exchangeRef, {
         participantAId,
         participantBId,
         reason: restrictionReason,
@@ -91,6 +95,7 @@ export default function Dashboard() {
       setParticipantBId('');
       setRestrictionReason('');
       await loadExchange();
+      setNotifRefreshKey((k) => k + 1);
       setNotice({ type: 'success', text: 'Restricted pair added.' });
     } catch (err) {
       setNotice({ type: 'error', text: err.message });
@@ -102,8 +107,9 @@ export default function Dashboard() {
   const handleRemoveRestriction = async (restrictionId) => {
     setNotice(null);
     try {
-      await removeRestriction(exchange.code, restrictionId);
+      await removeRestriction(exchangeRef, restrictionId);
       await loadExchange();
+      setNotifRefreshKey((k) => k + 1);
       setNotice({ type: 'success', text: 'Restriction removed.' });
     } catch (err) {
       setNotice({ type: 'error', text: err.message });
@@ -114,8 +120,9 @@ export default function Dashboard() {
     setNotice(null);
     setDrawLoading(true);
     try {
-      await generateAssignments(exchange.code);
+      await generateAssignments(exchangeRef);
       await loadExchange();
+      setNotifRefreshKey((k) => k + 1);
       setNotice({
         type: 'success',
         text: 'Secret Santa assignments generated! Every participant can now privately reveal their match.',
@@ -552,6 +559,8 @@ export default function Dashboard() {
           )}
         </div>
       </div>
+
+      <NotificationsPanel exchangeRef={exchangeRef} refreshKey={notifRefreshKey} />
     </AppShell>
   );
 }

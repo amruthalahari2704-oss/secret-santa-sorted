@@ -10,7 +10,6 @@ import {
   Wand2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import SnowfallLayer from '../components/SnowfallLayer';
 import HeroChristmasScene from '../components/HeroChristmasScene';
 import {
   DiamondDivider,
@@ -120,7 +119,6 @@ export default function Home() {
     <>
       {/* FULL-SCREEN MAGICAL HERO */}
       <section className="hero-section hero-section-fullscreen">
-        <SnowfallLayer variant="hero" />
 
         <div className="container hero-grid">
           <div className="hero-copy-col">

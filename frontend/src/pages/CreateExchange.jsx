@@ -14,7 +14,6 @@ import {
 } from 'lucide-react';
 import { createExchange } from '../services/api';
 import { useAuth } from '../context/AuthContext';
-import SnowfallLayer from '../components/SnowfallLayer';
 import {
   DiamondDivider,
   FestiveGiftCluster,
@@ -213,7 +212,6 @@ export default function CreateExchange() {
           {/* Left Festive Illustration Panel */}
           <aside className="split-festive-panel">
             <SnowCapDecor />
-            <SnowfallLayer variant="subtle" />
 
             <div style={{ position: 'relative', zIndex: 1 }}>
               <span className="badge badge-gold" style={{ marginBottom: 14 }}>

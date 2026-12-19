@@ -1,6 +1,7 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
   BatchWriteCommand,
+  DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
@@ -13,6 +14,7 @@ import type {
   Assignment,
   Exchange,
   ExchangeStatus,
+  Notification,
   Participant,
   ParticipantStatus,
   Restriction,
@@ -25,6 +27,7 @@ export interface DynamoTableConfig {
   wishlistTableName: string;
   restrictionTableName: string;
   assignmentTableName: string;
+  notificationTableName: string;
   indexes?: {
     exchangeJoinCode?: string;
     participantExchange?: string;
@@ -34,6 +37,7 @@ export interface DynamoTableConfig {
     restrictionGiver?: string;
     assignmentExchange?: string;
     assignmentGiver?: string;
+    notificationUser?: string;
   };
 }
 
@@ -52,6 +56,7 @@ export function loadTableConfigFromEnv(): DynamoTableConfig {
     wishlistTableName: required('WISHLIST_TABLE_NAME'),
     restrictionTableName: required('RESTRICTION_TABLE_NAME'),
     assignmentTableName: required('ASSIGNMENT_TABLE_NAME'),
+    notificationTableName: required('NOTIFICATION_TABLE_NAME'),
     indexes: {
       exchangeJoinCode: process.env.EXCHANGE_JOIN_CODE_INDEX ?? 'exchangesByJoinCode',
       participantExchange: process.env.PARTICIPANT_EXCHANGE_INDEX ?? 'participantsByExchangeId',
@@ -61,6 +66,7 @@ export function loadTableConfigFromEnv(): DynamoTableConfig {
       restrictionGiver: process.env.RESTRICTION_GIVER_INDEX ?? 'restrictionsByGiverId',
       assignmentExchange: process.env.ASSIGNMENT_EXCHANGE_INDEX ?? 'assignmentsByExchangeId',
       assignmentGiver: process.env.ASSIGNMENT_GIVER_INDEX ?? 'assignmentsByGiverId',
+      notificationUser: process.env.NOTIFICATION_USER_INDEX ?? 'notificationsByUserId',
     },
   };
 }
@@ -148,18 +154,70 @@ export class DynamoRepository implements DataRepository {
   async updateExchangeStatus(
     exchangeId: string,
     status: ExchangeStatus,
-    updatedAt: string
+    updatedAt: string,
+    expectedCurrentStatus?: ExchangeStatus
   ): Promise<void> {
+    const expressionAttributeValues: Record<string, unknown> = {
+      ':status': status,
+      ':updatedAt': updatedAt,
+    };
+
+    let conditionExpression = 'attribute_exists(exchangeId)';
+    if (expectedCurrentStatus) {
+      conditionExpression = 'attribute_exists(exchangeId) AND #status = :expectedStatus';
+      expressionAttributeValues[':expectedStatus'] = expectedCurrentStatus;
+    }
+
     await this.doc.send(
       new UpdateCommand({
         TableName: this.config.exchangeTableName,
         Key: { exchangeId },
         UpdateExpression: 'SET #status = :status, updatedAt = :updatedAt',
         ExpressionAttributeNames: { '#status': 'status' },
-        ExpressionAttributeValues: { ':status': status, ':updatedAt': updatedAt },
-        ConditionExpression: 'attribute_exists(exchangeId)',
+        ExpressionAttributeValues: expressionAttributeValues,
+        ConditionExpression: conditionExpression,
       })
     );
+  }
+
+  async updateExchangeDetails(
+    exchangeId: string,
+    updates: { name?: string; budget?: number },
+    updatedAt: string
+  ): Promise<Exchange> {
+    const setExpressions: string[] = ['updatedAt = :updatedAt'];
+    const expressionAttributeNames: Record<string, string> = {
+      '#status': 'status',
+    };
+    const expressionAttributeValues: Record<string, unknown> = {
+      ':updatedAt': updatedAt,
+      ':open': 'OPEN',
+    };
+
+    if (updates.name !== undefined) {
+      setExpressions.push('#name = :name');
+      expressionAttributeNames['#name'] = 'name';
+      expressionAttributeValues[':name'] = updates.name;
+    }
+
+    if (updates.budget !== undefined) {
+      setExpressions.push('budget = :budget');
+      expressionAttributeValues[':budget'] = updates.budget;
+    }
+
+    const res = await this.doc.send(
+      new UpdateCommand({
+        TableName: this.config.exchangeTableName,
+        Key: { exchangeId },
+        UpdateExpression: `SET ${setExpressions.join(', ')}`,
+        ExpressionAttributeNames: expressionAttributeNames,
+        ExpressionAttributeValues: expressionAttributeValues,
+        ConditionExpression: 'attribute_exists(exchangeId) AND #status = :open',
+        ReturnValues: 'ALL_NEW',
+      })
+    );
+
+    return res.Attributes as Exchange;
   }
 
   // Participant
@@ -269,6 +327,26 @@ export class DynamoRepository implements DataRepository {
     );
   }
 
+  async getRestrictionById(restrictionId: string): Promise<Restriction | null> {
+    const res = await this.doc.send(
+      new GetCommand({
+        TableName: this.config.restrictionTableName,
+        Key: { restrictionId },
+      })
+    );
+    return (res.Item as Restriction | undefined) ?? null;
+  }
+
+  async deleteRestriction(restrictionId: string): Promise<void> {
+    await this.doc.send(
+      new DeleteCommand({
+        TableName: this.config.restrictionTableName,
+        Key: { restrictionId },
+        ConditionExpression: 'attribute_exists(restrictionId)',
+      })
+    );
+  }
+
   async listRestrictionsByExchange(exchangeId: string): Promise<Restriction[]> {
     return this.queryAll<Restriction>({
       TableName: this.config.restrictionTableName,
@@ -368,5 +446,72 @@ export class DynamoRepository implements DataRepository {
       },
     });
     return items[0] ?? null;
+  }
+
+  // Notification
+  async createNotification(notification: Notification): Promise<void> {
+    await this.doc.send(
+      new PutCommand({
+        TableName: this.config.notificationTableName,
+        Item: notification,
+        ConditionExpression: 'attribute_not_exists(notificationId)',
+      })
+    );
+  }
+
+  async getNotificationById(notificationId: string): Promise<Notification | null> {
+    const res = await this.doc.send(
+      new GetCommand({
+        TableName: this.config.notificationTableName,
+        Key: { notificationId },
+      })
+    );
+    return (res.Item as Notification | undefined) ?? null;
+  }
+
+  async listNotificationsByUser(userId: string, exchangeId?: string): Promise<Notification[]> {
+    const expressionAttributeValues: Record<string, unknown> = {
+      ':userId': userId,
+    };
+    let filterExpression: string | undefined;
+
+    if (exchangeId) {
+      filterExpression = 'exchangeId = :exchangeId';
+      expressionAttributeValues[':exchangeId'] = exchangeId;
+    }
+
+    const items = await this.queryAll<Notification>({
+      TableName: this.config.notificationTableName,
+      IndexName: this.config.indexes?.notificationUser,
+      KeyConditionExpression: 'userId = :userId',
+      FilterExpression: filterExpression,
+      ExpressionAttributeValues: expressionAttributeValues,
+    });
+
+    return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async markNotificationRead(
+    notificationId: string,
+    userId: string,
+    readAt: string
+  ): Promise<Notification> {
+    const res = await this.doc.send(
+      new UpdateCommand({
+        TableName: this.config.notificationTableName,
+        Key: { notificationId },
+        UpdateExpression: 'SET #read = :read, readAt = :readAt',
+        ExpressionAttributeNames: { '#read': 'read' },
+        ExpressionAttributeValues: {
+          ':read': true,
+          ':readAt': readAt,
+          ':userId': userId,
+        },
+        ConditionExpression: 'attribute_exists(notificationId) AND userId = :userId',
+        ReturnValues: 'ALL_NEW',
+      })
+    );
+
+    return res.Attributes as Notification;
   }
 }

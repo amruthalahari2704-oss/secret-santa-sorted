@@ -3,11 +3,18 @@ import type {
   Assignment,
   Exchange,
   ExchangeStatus,
+  Notification,
   Participant,
   ParticipantStatus,
   Restriction,
   Wishlist,
 } from '../amplify/functions/shared/types.ts';
+
+function conditionalCheckError(message: string): Error {
+  const err = new Error(message);
+  err.name = 'ConditionalCheckFailedException';
+  return err;
+}
 
 /**
  * In-memory DataRepository for fast, zero-AWS-cost local testing.
@@ -18,6 +25,7 @@ export class InMemoryRepository implements DataRepository {
   public readonly wishlists = new Map<string, Wishlist>();
   public readonly restrictions = new Map<string, Restriction>();
   public readonly assignments = new Map<string, Assignment>();
+  public readonly notifications = new Map<string, Notification>();
 
   async createExchange(exchange: Exchange): Promise<void> {
     if (this.exchanges.has(exchange.exchangeId)) {
@@ -43,13 +51,38 @@ export class InMemoryRepository implements DataRepository {
   async updateExchangeStatus(
     exchangeId: string,
     status: ExchangeStatus,
-    updatedAt: string
+    updatedAt: string,
+    expectedCurrentStatus?: ExchangeStatus
   ): Promise<void> {
     const exchange = this.exchanges.get(exchangeId);
     if (!exchange) {
-      throw new Error(`Exchange ${exchangeId} not found`);
+      throw conditionalCheckError(`Exchange ${exchangeId} not found`);
+    }
+    if (expectedCurrentStatus && exchange.status !== expectedCurrentStatus) {
+      throw conditionalCheckError(
+        `Expected exchange ${exchangeId} status ${expectedCurrentStatus}, found ${exchange.status}`
+      );
     }
     this.exchanges.set(exchangeId, { ...exchange, status, updatedAt });
+  }
+
+  async updateExchangeDetails(
+    exchangeId: string,
+    updates: { name?: string; budget?: number },
+    updatedAt: string
+  ): Promise<Exchange> {
+    const exchange = this.exchanges.get(exchangeId);
+    if (!exchange || exchange.status !== 'OPEN') {
+      throw conditionalCheckError(`Exchange ${exchangeId} is not OPEN`);
+    }
+    const next: Exchange = {
+      ...exchange,
+      ...(updates.name !== undefined ? { name: updates.name } : {}),
+      ...(updates.budget !== undefined ? { budget: updates.budget } : {}),
+      updatedAt,
+    };
+    this.exchanges.set(exchangeId, next);
+    return structuredClone(next);
   }
 
   async createParticipant(participant: Participant): Promise<void> {
@@ -119,6 +152,18 @@ export class InMemoryRepository implements DataRepository {
     this.restrictions.set(restriction.restrictionId, structuredClone(restriction));
   }
 
+  async getRestrictionById(restrictionId: string): Promise<Restriction | null> {
+    const item = this.restrictions.get(restrictionId);
+    return item ? structuredClone(item) : null;
+  }
+
+  async deleteRestriction(restrictionId: string): Promise<void> {
+    if (!this.restrictions.has(restrictionId)) {
+      throw conditionalCheckError(`Restriction ${restrictionId} not found`);
+    }
+    this.restrictions.delete(restrictionId);
+  }
+
   async listRestrictionsByExchange(exchangeId: string): Promise<Restriction[]> {
     return Array.from(this.restrictions.values())
       .filter((r) => r.exchangeId === exchangeId)
@@ -158,5 +203,38 @@ export class InMemoryRepository implements DataRepository {
       }
     }
     return null;
+  }
+
+  async createNotification(notification: Notification): Promise<void> {
+    if (this.notifications.has(notification.notificationId)) {
+      throw conditionalCheckError(`Notification ${notification.notificationId} already exists`);
+    }
+    this.notifications.set(notification.notificationId, structuredClone(notification));
+  }
+
+  async getNotificationById(notificationId: string): Promise<Notification | null> {
+    const item = this.notifications.get(notificationId);
+    return item ? structuredClone(item) : null;
+  }
+
+  async listNotificationsByUser(userId: string, exchangeId?: string): Promise<Notification[]> {
+    return Array.from(this.notifications.values())
+      .filter((n) => n.userId === userId && (!exchangeId || n.exchangeId === exchangeId))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((n) => structuredClone(n));
+  }
+
+  async markNotificationRead(
+    notificationId: string,
+    userId: string,
+    readAt: string
+  ): Promise<Notification> {
+    const existing = this.notifications.get(notificationId);
+    if (!existing || existing.userId !== userId) {
+      throw conditionalCheckError(`Notification ${notificationId} not owned by user`);
+    }
+    const updated: Notification = { ...existing, read: true, readAt };
+    this.notifications.set(notificationId, updated);
+    return structuredClone(updated);
   }
 }
