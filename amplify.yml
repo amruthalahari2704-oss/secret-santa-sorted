@@ -18,6 +18,16 @@ applications:
       cache:
         paths:
           - .npm/**/*
+    frontend:
+      phases:
+        build:
+          commands: []
+      artifacts:
+        baseDirectory: .
+        files:
+          - README.md
+      cache:
+        paths: []
 
   - appRoot: frontend
     frontend:
