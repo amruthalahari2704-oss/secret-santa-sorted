@@ -6,9 +6,15 @@ import { apiFunction } from '../functions/api/resource.ts';
  *
  * Security:
  * - Schema-level authorization restricts direct AppSync access to `apiFunction` only.
+ * - `@aws-amplify/data-schema` extracts `allow.resource(...)` out of `schemaAuth` before
+ *   checking that every model has at least one `@auth` rule, which causes `InvalidSchemaError`
+ *   when `allow.resource(...)` is the sole schema rule.
+ * - Pairing it with a zero-operation group rule (`allow.group('BackendApiOnly').to([])`)
+ *   satisfies Amplify's schema validator while keeping every generated AppSync query,
+ *   mutation, and subscription unconditionally denied (`$util.unauthorized()`).
  * - All participant, organizer, and assignment access control is enforced inside the
- *   API Gateway + Cognito-authorized Lambda layer so sensitive data (such as the full
- *   assignment list or other participants' restrictions) can never be queried directly.
+ *   API Gateway + Cognito-authorized Lambda layer (`DynamoRepository`), so sensitive data
+ *   (such as the full assignment list or other participants' restrictions) is never exposed.
  */
 const schema = a
   .schema({
@@ -105,7 +111,10 @@ const schema = a
         index('exchangeId').name('notificationsByExchangeId'),
       ]),
   })
-  .authorization((allow) => [allow.resource(apiFunction)]);
+  .authorization((allow) => [
+    allow.group('BackendApiOnly').to([]),
+    allow.resource(apiFunction),
+  ]);
 
 export type Schema = ClientSchema<typeof schema>;
 
