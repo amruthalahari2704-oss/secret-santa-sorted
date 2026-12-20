@@ -20,14 +20,36 @@ applications:
           - .npm/**/*
     frontend:
       phases:
+        preBuild:
+          commands:
+            - npm --prefix ../frontend ci
         build:
-          commands: []
+          commands:
+            - |
+              if [ -f amplify_outputs.json ]; then
+                echo "Loading public client config from backend/amplify_outputs.json"
+                export VITE_AWS_REGION="${VITE_AWS_REGION:-$(node -e "const o=JSON.parse(require('fs').readFileSync('amplify_outputs.json','utf8'));console.log(o.auth?.aws_region||'');")}"
+                export VITE_COGNITO_USER_POOL_ID="${VITE_COGNITO_USER_POOL_ID:-$(node -e "const o=JSON.parse(require('fs').readFileSync('amplify_outputs.json','utf8'));console.log(o.auth?.user_pool_id||'');")}"
+                export VITE_COGNITO_USER_POOL_CLIENT_ID="${VITE_COGNITO_USER_POOL_CLIENT_ID:-$(node -e "const o=JSON.parse(require('fs').readFileSync('amplify_outputs.json','utf8'));console.log(o.auth?.user_pool_client_id||'');")}"
+                export VITE_API_BASE_URL="${VITE_API_BASE_URL:-$(node -e "const o=JSON.parse(require('fs').readFileSync('amplify_outputs.json','utf8'));console.log((o.custom?.API?.SecretSantaApi?.endpoint||'').replace(/\/+$/,''));")}"
+              fi
+              export VITE_USE_MOCK_API="false"
+              if [ -z "$VITE_COGNITO_USER_POOL_ID" ] || [ -z "$VITE_COGNITO_USER_POOL_CLIENT_ID" ] || [ -z "$VITE_API_BASE_URL" ]; then
+                echo "ERROR: Missing required frontend config (VITE_COGNITO_USER_POOL_ID / VITE_COGNITO_USER_POOL_CLIENT_ID / VITE_API_BASE_URL)."
+                echo "Ensure backend/amplify_outputs.json was generated or set those variables in Amplify Console Environment Variables."
+                exit 1
+              fi
+              npm --prefix ../frontend run build
+              rm -rf dist
+              cp -r ../frontend/dist dist
+              test -f dist/index.html
       artifacts:
-        baseDirectory: .
+        baseDirectory: dist
         files:
-          - README.md
+          - '**/*'
       cache:
-        paths: []
+        paths:
+          - .npm/**/*
 
   - appRoot: frontend
     frontend:
